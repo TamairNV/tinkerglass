@@ -2,12 +2,14 @@
 // and the version a build gets.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Manifest } from "#core/mod/manifest.ts";
-import { buildVersion, modsForBuild } from "../src/build.ts";
+import { readBundle } from "#core/bundle.ts";
+import { device } from "#core/contract.ts";
+import { build, buildVersion, findNdk, modsForBuild } from "../src/build.ts";
 
 const mod = (id: string, experimental = false) =>
   ({ dir: id, manifest: { id, experimental } as Manifest });
@@ -64,4 +66,22 @@ test("a build is <version>-dev-<commit> unless TG_VERSION_SUFFIX says otherwise"
   assert.equal(buildVersion(root), "0.3.0");
   process.env.TG_VERSION_SUFFIX = "pr-7-abcdef1";
   assert.equal(buildVersion(root), "0.3.0-pr-7-abcdef1");
+});
+
+test("builds of one tree at once (tg status in two terminals) each finish with a whole bundle", { skip: !findNdk() && "no Android NDK", timeout: 300_000 }, async () => {
+  const out = mkdtempSync(join(tmpdir(), "tg-build-"));
+  try {
+    const root = join(import.meta.dirname, "../../..");
+    await build(root, { out, only: ["background"] });   // objects cached: the next ones take a second
+    // staggered: a build that starts while another one links is what broke the shared folder
+    const runs = await Promise.all([0, 100, 200, 300, 400].map((ms) =>
+      new Promise((r) => setTimeout(r, ms)).then(() => build(root, { out, only: ["background"] }))));
+    for (const r of runs) {
+      const bundle = await readBundle(new Uint8Array(readFileSync(join(root, r.zip))), "local");
+      assert.ok(bundle.files.has(device.files.link), "the control server is in it");
+    }
+    assert.deepEqual(readdirSync(out).filter((f) => f.startsWith("build-")), [], "no staging folder left");
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
 });

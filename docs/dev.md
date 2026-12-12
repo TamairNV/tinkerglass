@@ -5,7 +5,7 @@
 | Tool | Why |
 |---|---|
 | Node ≥ 24 and pnpm | host code, web app, `./tg` (`pnpm install` once) |
-| Android NDK r25+ | only to compile the code that runs on the goggles (`ANDROID_NDK_HOME`, or the newest `~/Android/Sdk/ndk/*`; Windows: `%LOCALAPPDATA%\Android\Sdk\ndk\<version>`, where the zip from developer.android.com can simply be unpacked). Without it, `./tg web` and `./tg dev push --pr=<n>` use the bundle CI built |
+| Android NDK r25+ | only to compile the code that runs on the goggles (`ANDROID_NDK_HOME`, or the newest `~/Android/Sdk/ndk/*`; Windows: `%LOCALAPPDATA%\Android\Sdk\ndk\<version>`, where the zip from developer.android.com can simply be unpacked). Without it, `./tg web` and `./tg dev push --pr=<n>` use the bundle CI built; `./tg status`, `config`, `network`, `logs` and `doctor` run the server of this tree's build on the goggles, so they need it too, or `--pr=<n>` / `--bundle=<zip>` |
 | adb (platform-tools) | talking to the goggles from the CLI |
 | gh | `./tg dev push --pr=<n>`, `./tg web` without an NDK |
 | a C compiler on Linux, or Docker/Podman | the host tests of the C code (`tgd`, hub, link, core modules, bridge): `./tg dev test` runs them natively on Linux with a C compiler, elsewhere in a container (`host/dev/Dockerfile`); without either they are reported as skipped |

@@ -2,7 +2,7 @@
 // and write the bundle (out/tinkerglass-<version>.zip). Every ELF is checked for
 // allowed dependencies; the total code size is checked against the budget.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, globSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { BUNDLE_SCHEMA, sha256Hex, writeBundle, type BundleMeta, type BundleMod, type FileEntry, type Label } from "../../core/src/bundle.ts";
@@ -44,7 +44,8 @@ export function ndkMissing(): string {
   return "the Android NDK (r25 or newer) is not installed; it is only needed to compile the code that runs on the goggles. " +
     "Install it with Android Studio (SDK Manager → NDK) or sdkmanager 'ndk;27.1.12297006', or download it from " +
     "https://developer.android.com/ndk/downloads and unpack it to " + where + " (or set ANDROID_NDK_HOME). " +
-    "Without it: tg web and tg dev push --pr=<n> use the bundle CI built (needs gh).";
+    "Without it: tg web uses the bundle CI built, and tg dev push, status, config, network, logs and doctor take one " +
+    "with --pr=<n> (needs gh) or a zip with --bundle=<zip> (the commands that read the goggles run its server).";
 }
 
 export function findNdk(): string | null {
@@ -144,10 +145,30 @@ export function buildVersion(root: string): string {
   return `${base}-${suffix}`;
 }
 
-export async function build(
-  root: string,
-  opts: { out?: string; only?: string[]; experimental?: boolean; noCache?: boolean; log?: (s: string) => void } = {},
-): Promise<BuildResult> {
+type BuildOpts = { out?: string; only?: string[]; experimental?: boolean; noCache?: boolean; log?: (s: string) => void };
+
+/** Builds of one tree may run at once (every tg command that reads the goggles builds the server):
+ *  each stages in a folder of its own, and the zip and bundle.json appear whole. */
+export async function build(root: string, opts: BuildOpts = {}): Promise<BuildResult> {
+  const out = opts.out ?? join(root, "out");
+  mkdirSync(out, { recursive: true });
+  rmSync(join(out, "build"), { recursive: true, force: true });   // the shared folder of earlier versions
+  const work = mkdtempSync(join(out, "build-"));
+  try {
+    return await buildIn(root, out, work, opts);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+/** Written next to its place and renamed: a concurrent build's reader never sees half a file. */
+function writeWhole(path: string, data: string | Uint8Array) {
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, data);
+  renameSync(tmp, path);
+}
+
+async function buildIn(root: string, out: string, work: string, opts: BuildOpts): Promise<BuildResult> {
   const log = opts.log ?? (() => {});
   const mods = modsForBuild(discoverMods(root), opts);
   // Generated contract header and platform protobuf code must be current.
@@ -160,10 +181,8 @@ export async function build(
   if (!ndk) throw new Error(ndkMissing());
   const tc = toolchain(ndk);
   const version = buildVersion(root);
-  const out = opts.out ?? join(root, "out");
-  const stage = join(out, "build/files");
-  const objs = join(out, "build/tmp");
-  rmSync(join(out, "build"), { recursive: true, force: true });
+  const stage = join(work, "files");
+  const objs = join(work, "tmp");
   mkdirSync(stage, { recursive: true });
   mkdirSync(objs, { recursive: true });
 
@@ -320,9 +339,8 @@ export async function build(
   if (total > BUDGET_BYTES) warnings.push(`code size ${total} bytes exceeds the ${BUDGET_BYTES} byte budget`);
   const zip = writeBundle(meta, data);
   const zipPath = join(out, `tinkerglass-${version}.zip`);
-  writeFileSync(zipPath, zip);
-  writeFileSync(join(out, "bundle.json"), JSON.stringify(meta, null, 2) + "\n");
-  rmSync(objs, { recursive: true, force: true });
+  writeWhole(zipPath, zip);
+  writeWhole(join(out, "bundle.json"), JSON.stringify(meta, null, 2) + "\n");
   return {
     version,
     zip: relative(root, zipPath),

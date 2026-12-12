@@ -299,6 +299,19 @@ CLI or web installer from the same release as the bundle. Updating an already in
 version is supported: commit runs the **new staged binary**, not the one being replaced.
 There is no fallback from a refused `settle` or `revert` to unguarded commands.
 
+**Downgrades:** a downgrade below the first version with control protocol 2 (the release after
+0.3.0) is not supported; 0.3.0 and older are installed with that version's own `tg` or app.
+From that version on, installing an older version with a newer host must keep working, so every
+later version keeps three things compatible:
+
+- the upload stage layout (`uploads/<uuid>/` as the host fills it) and the bundle's own `tgd
+  commit` interface (its arguments and its JSON answer): the host stages, the older bundle's own
+  `tgd` commits;
+- the bundle format: a newer host reads bundles of every version from that one on (`bundle.json`
+  only gains fields, and the schema check accepts the older values);
+- state files (`state/`, `config/`, `run/`, the index): they only gain fields or lines, and none
+  changes its meaning, so an older version reads what a newer one left.
+
 An in-place switch restarts the UI and mods, not the session's `tgd`. Its old executable, like
 `tg-usbd` or a mod library still mapped by a child, must stay linked: ext4 refuses to remount
 `/vendor` read-only with an open, unlinked inode. The supervisor opens the selected version's

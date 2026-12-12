@@ -3,6 +3,7 @@
 // (host/cli). Everything above this file is transport-independent.
 
 import type { FirmwareInfo } from "./contract.ts";
+import type { Pipe } from "./link.ts";
 
 export interface ShellResult {
   out: string;
@@ -16,6 +17,10 @@ export interface Device {
   sh(cmd: string): Promise<ShellResult>;
   push(path: string, data: Uint8Array, mode?: number): Promise<void>;
   pull(path: string): Promise<Uint8Array>;
+  /** Run a command in the root shell with binary stdin and stdout (no terminal, nothing
+   *  translated): the host's control protocol server (adblink.ts). The pipe fails once the
+   *  command ended; closing it closes stdin. */
+  exec?(cmd: string): Promise<Pipe>;
   /** Recorded by selinux.ts `connected`; `permissive` absent (never connected) counts as true,
    *  false without `firmware` means not known (a reconnect that did not finish). */
   firmware?: FirmwareInfo;

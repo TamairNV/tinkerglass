@@ -5,7 +5,6 @@ import { device, devPath, type FirmwareInfo } from "./contract.ts";
 import { retrying, shq, shOk, sleep, type Device } from "./device.ts";
 import { tgd, tgdOk, isHealthy, journal, log as tgdLog, start, status, suspect, switchUsb, type TgdStatus } from "./tgd.ts";
 import { detectLegacy, removeLegacy } from "./legacy.ts";
-import { dirName } from "./mod/manifest.ts";
 import { makePlan, type Plan, type Selection } from "./plan.ts";
 import { requirePermissive } from "./selinux.ts";
 import { sessionView, waitHealthy, type SessionProgress } from "./session.ts";
@@ -361,44 +360,16 @@ export async function uninstall(dev: Device, purge: boolean, log: (s: string) =>
   return { left };
 }
 
-/** Copies of a leftover's tgd from a cut-off run, and the `tinkerglass-dev` dir of earlier dev tools. */
+/** Copies of a leftover's tgd from a cut-off run, and the `tinkerglass-dev` dir of earlier dev
+ *  tools. Not the temp folder (`tinkerglass/`, emptied by its own rule): a host's server runs there. */
 async function removeLocalTmp(dev: Device): Promise<void> {
-  await dev.sh(`rm -rf ${LOCAL_TMP}/tinkerglass*`).catch(() => null);
+  await dev.sh(`rm -rf ${LOCAL_TMP}/tinkerglass-*`).catch(() => null);
 }
 
 /** The version dirs on /vendor and whether each still has an executable tgd. */
 async function versionDirs(dev: Device): Promise<{ name: string; tgd: boolean }[]> {
   const r = await dev.sh(`for d in ${shq(device.paths.vendor_root)}/v*; do [ -d "$d" ] && { [ -x "$d"/${shq(device.files.tgd)} ] && echo "x \${d##*/}" || echo "- \${d##*/}"; }; done`);
   return r.out.split("\n").map((l) => /^([x-]) (v[A-Za-z0-9._+-]+)$/.exec(l)).filter((m) => !!m).map((m) => ({ name: m[2], tgd: m[1] === "x" }));
-}
-
-export interface ConfigResult {
-  /** every setting of the mod, as stored (checked against the schema, defaults filled in) */
-  config: Record<string, string>;
-  /** a changed setting is not live: the UI shows it after a reload */
-  reload: boolean;
-}
-
-/** A mod's settings over ADB (`tgd config get`; the control link has GetConfig). */
-export async function getConfig(dev: Device, mod: string): Promise<Record<string, string>> {
-  return (await tgdOk(dev, `config get ${shq(mod)}`)).config as Record<string, string>;
-}
-
-/** Change some settings of a mod over ADB, through the goggles' one writer (`tgd config set`:
- *  checked against the installed schema, merged with the others, written atomically). */
-export async function setConfig(dev: Device, mod: string, values: Record<string, string>): Promise<ConfigResult> {
-  const args = Object.entries(values).map(([k, v]) => shq(`${k}=${v}`)).join(" ");
-  const r = await tgdOk(dev, `config set ${shq(mod)} ${args}`);
-  return { config: r.config as Record<string, string>, reload: !!r.reload };
-}
-
-/** Upload a user-data file (e.g. a background picture) for a mod: written next to it and renamed,
- * so a mod that watches the file (background) never reads a half-written one. */
-export async function writeData(dev: Device, mod: string, file: string, data: Uint8Array): Promise<void> {
-  if (!/^[A-Za-z0-9._-]{1,64}$/.test(file)) throw new Error("bad file name");
-  const path = devPath("data", `${dirName(mod)}/${file}`);
-  await dev.push(`${path}.part`, data, 0o644);
-  await shOk(dev, `mv -f ${shq(`${path}.part`)} ${shq(path)}`);
 }
 
 /** Boot start on (plant the trigger; also re-arms after boot start paused itself) or off. */

@@ -1,14 +1,11 @@
-// What the web app asks of the goggles in normal use (status, settings, files, logs, memory and
-// storage), over either way there: the control link (control 0 of the tinkerglass USB mode; no
-// ADB) or ADB (before an install, while the mods are stopped, and for `tg`). Installs, starting
-// and stopping, start at power-on and the developer tools need ADB and do not go through here.
+// What the web app and `tg` ask of the goggles in normal use (status, settings, files, logs, memory
+// and storage), always through the control protocol: on control 0 of the tinkerglass USB mode, or
+// over ADB from the host's own server (adblink.ts). Installs, starting and stopping, start at
+// power-on and the developer tools need ADB's shell and do not go through here.
 import { device as contract, devPath } from "./contract.ts";
-import { shq, type Device } from "./device.ts";
-import { getConfig, setConfig } from "./install.ts";
-import { Capability, FILE_CHUNK, settings, type ControlLink } from "./link.ts";
-import { parseMeminfo, readSystemInfo, storageDisks, type SystemInfo } from "./sysinfo.ts";
-import { fromLink, log as tgdLog, status as tgdStatus, type TgdStatus } from "./tgd.ts";
-
+import { Code, FILE_CHUNK, LinkError, settings, type ControlLink } from "./link.ts";
+import { parseMeminfo, storageDisks, type SystemInfo } from "./sysinfo.ts";
+import { fromLink, type TgdStatus } from "./tgd.ts";
 export interface SetResult {
   /** every setting of the mod, as stored (checked against the schema, defaults filled in) */
   config: Record<string, string>;
@@ -17,13 +14,15 @@ export interface SetResult {
 }
 
 export interface Goggles {
-  readonly via: "link" | "adb";
-  /** tgd's status; null when tinkerglass is not installed */
+  /** the transport: control 0 of the USB mode, or the host's server over ADB */
+  readonly via: "usb" | "adb";
+  /** tgd's status; null when tinkerglass is not installed (nothing, not even a broken index) */
   status(): Promise<TgdStatus | null>;
-  /** every setting of a mod, defaults filled in */
+  /** every setting of a mod, defaults filled in ({} for a mod without settings) */
   getConfig(mod: string): Promise<Record<string, string>>;
-  /** change some settings; the goggles check them against the installed schema */
-  setConfig(mod: string, values: Record<string, string>): Promise<SetResult>;
+  /** change some settings; the goggles check them against the installed schema. `apply` (the
+   *  default): a changed setting that is not live reloads the running session's UI right away */
+  setConfig(mod: string, values: Record<string, string>, apply?: boolean): Promise<SetResult>;
   /** a whole file, null when there is none */
   readFile(path: string): Promise<Uint8Array | null>;
   /** a whole file, replaced at once (never half written); not below /system or /vendor */
@@ -45,26 +44,30 @@ function lastLines(text: string, lines: number): string {
   return all.slice(-lines).join("\n");
 }
 
-/** Over the control link: core.link answers, no ADB involved. */
+/** The goggles through a control link: either transport, the same requests. */
 export class LinkGoggles implements Goggles {
-  readonly via = "link";
+  readonly via: "usb" | "adb";
   readonly link: ControlLink;
-  constructor(link: ControlLink) { this.link = link; }
+  constructor(link: ControlLink, via: "usb" | "adb") { this.link = link; this.via = via; }
 
   async status(): Promise<TgdStatus | null> {
     const s = await this.link.status();
     if (!s.tgdStatus) throw new Error("tgd did not report its status");
     const j = fromLink(s.tgdStatus);
-    return j.installed ? j : null;
+    return j.installed || j.index_error ? j : null;
   }
 
   async getConfig(mod: string) {
-    return settings((await this.link.getConfig(mod)).mods.find((m) => m.mod === mod)?.values ?? []);
+    try {
+      return settings((await this.link.getConfig(mod)).mods.find((m) => m.mod === mod)?.values ?? []);
+    } catch (e) {
+      if (e instanceof LinkError && e.code === Code.NOT_FOUND) return {};
+      throw e;
+    }
   }
 
-  async setConfig(mod: string, values: Record<string, string>): Promise<SetResult> {
-    // apply: a setting that is not live reloads the UI right away, on the goggles' side
-    const r = await this.link.setConfig(mod, values, true);
+  async setConfig(mod: string, values: Record<string, string>, apply = true): Promise<SetResult> {
+    const r = await this.link.setConfig(mod, values, apply);
     return { config: { ...(await this.getConfig(mod)), ...settings(r.values) }, reload: r.reloadNeeded };
   }
 
@@ -100,45 +103,10 @@ export class LinkGoggles implements Goggles {
 
   async systemInfo(): Promise<SystemInfo> {
     const mem = await this.link.readWhole("/proc/meminfo", 64 * 1024);
-    const mounts = this.link.can(Capability.FILES) ? await this.link.diskUsage() : [];
+    const mounts = await this.link.diskUsage();
     const disks = mounts.map((m) => ({ device: m.device, mount: m.path, totalKb: m.totalKb, usedKb: m.usedKb, freeKb: m.availKb }));
     return { memory: parseMeminfo(mem ? new TextDecoder().decode(mem) : ""), disks: storageDisks(disks) };
   }
-}
-
-/** Over ADB: a root shell and adb sync. */
-export class AdbGoggles implements Goggles {
-  readonly via = "adb";
-  readonly dev: Device;
-  constructor(dev: Device) { this.dev = dev; }
-
-  status() { return tgdStatus(this.dev); }
-  getConfig(mod: string) { return getConfig(this.dev, mod); }
-  setConfig(mod: string, values: Record<string, string>) { return setConfig(this.dev, mod, values); }
-
-  async readFile(path: string): Promise<Uint8Array | null> {
-    if ((await this.dev.sh(`[ -e ${shq(path)} ]`)).code !== 0) return null;
-    return this.dev.pull(path);
-  }
-
-  async writeFile(path: string, data: Uint8Array) {
-    if (/^\/(system|vendor)(\/|$)/.test(path)) throw new Error(`${path}: /system and /vendor change only through an install`);
-    await this.dev.sh(`mkdir -p ${shq(path.replace(/\/[^/]*$/, "") || "/")}`);
-    await this.dev.push(`${path}.part`, data, 0o644);
-    const r = await this.dev.sh(`mv -f ${shq(`${path}.part`)} ${shq(path)}`);
-    if (r.code !== 0) throw new Error(`cannot write ${path}: ${r.out.trim()}`);
-  }
-
-  async removeFile(path: string) {
-    await this.dev.sh(`rm -f ${shq(path)}`);
-  }
-
-  async tail(path: string, lines: number) {
-    return lastLines((await this.dev.sh(`tail -n ${lines} ${shq(path)} 2>/dev/null`)).out, lines);
-  }
-
-  log(lines: number) { return tgdLog(this.dev, lines); }
-  systemInfo() { return readSystemInfo(this.dev); }
 }
 
 /** A mod's data file on the goggles (data/<mod>/<file>). */

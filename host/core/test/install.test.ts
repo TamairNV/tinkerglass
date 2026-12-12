@@ -295,7 +295,9 @@ test("uninstall keeps settings and removes everything on /vendor", async () => {
   const lines: string[] = [];
   await uninstall(dev, false, (s) => lines.push(s));
   assert.ok(!existsSync(join(dev.root, "vendor/tinkerglass")));
-  assert.deepEqual(readdirSync(tmp), ["other"], "dev tools' files and tgd copies go; others stay");
+  // the temp folder stays (emptied at the next boot): tgd ran from a copy in it
+  assert.deepEqual(readdirSync(tmp), ["other", "tinkerglass"], "dev tools' files and tgd copies go; others stay");
+  assert.deepEqual(readdirSync(join(tmp, "tinkerglass")).sort(), [".boot", ".lock"]);
   assert.doesNotMatch(lines.join("\n"), /stay on \/vendor/);
   assert.ok(existsSync(join(dev.root, "data/tinkerglass/config/background.conf")));
   assert.equal(await status(dev), null);
@@ -323,12 +325,13 @@ test("uninstall keeps a version in use; after a restart, uninstall runs a copy o
   const run = dev.commands.slice(ran).filter((c) => / uninstall /.test(c));
   assert.equal(run.length, 1);
   assert.match(run[0], /^'\/data\/local\/tmp\/tinkerglass-tgd\.[0-9a-f]{16}' uninstall /, "a copy outside /vendor runs");
-  assert.deepEqual(readdirSync(join(dev.root, "data/local/tmp")), [], "the copy is removed");
+  assert.deepEqual(readdirSync(join(dev.root, "data/local/tmp")), ["tinkerglass"], "the copy is removed");
+  assert.deepEqual(readdirSync(join(dev.root, "data/local/tmp/tinkerglass")).sort(), [".boot", ".lock"]);
   lines.length = 0;
   const tmp = devTmp(dev);
   assert.equal((await uninstall(dev, false, (s) => lines.push(s))).left, null);
   assert.match(lines.join("\n"), /nothing installed/);
-  assert.deepEqual(readdirSync(tmp), ["other"]);
+  assert.deepEqual(readdirSync(tmp), ["other", "tinkerglass"]);
 });
 
 test("a leftover's older tgd: never run from /vendor; dirs it leaves count as still in use", async () => {

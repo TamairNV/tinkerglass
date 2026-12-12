@@ -9,7 +9,7 @@
  *    fork/exec (no shell), in its own session, without our LD_PRELOAD, with
  *    TG_MOD_ID / TG_RUN_DIR / TG_DATA_DIR / TG_CONFIG_FILE / TG_RUN_ROOT set,
  *    and TG_LAUNCHED_BY=menu.
- *    Only core entries go into the More menu (the console's Apps lists the others), and
+ *    Only core entries go into the More menu (the console's mod pages list the others), and
  *    no hidden one;
  *  - the "menu" service (tg_menu_api) for entries with a C callback.
  *
@@ -51,7 +51,7 @@
 
 TG_MOD("core.menu");
 
-#define MAX_SLOTS TG_LIMIT_MENU_ENTRIES   /* core.settings' Apps lists as many: every entry stays launchable */
+#define MAX_SLOTS TG_LIMIT_MENU_ENTRIES   /* core.settings' mod pages list as many: every entry stays launchable */
 #define MAX_ARGS 16
 
 typedef void (*reload_fn)(void *self);
@@ -194,7 +194,7 @@ static void load_menu_file(void) {
     TG_LOG(H, TG_INFO, "%d menu entr%s from manifests", n, n == 1 ? "y" : "ies");
 }
 
-/* the More menu shows core entries (mods' are in the console's Apps), none hidden */
+/* the More menu shows core entries (mods' are on their pages in the console), none hidden */
 static int in_more_menu(const slot_t *s) {
     return !s->hidden && (!s->run[0] || !strncmp(s->mod, "core.", 5));
 }
@@ -284,7 +284,7 @@ static void launch_request(char *line, const char *by) {
     launch(&c, by);
 }
 
-/* The console's Apps rows are the goggles' own menu for the mods (the More menu has only the core entries), and
+/* The rows on the console's mod pages are the goggles' own menu for the mods (the More menu has only the core entries), and
  * core.display writes for the console key, so their requests start an app as a tap does; every other writer (the
  * PC through core.link or ADB, tgd) is a request. */
 static void take_requests(void) {

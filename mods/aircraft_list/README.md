@@ -1,7 +1,7 @@
 # Aircraft List (`aircraft_list`)
 
 Hide aircraft you don't fly from the goggles' **Select Aircraft** list. Each aircraft has a
-switch in More → tinkerglass → Settings → Aircraft List (or in the app); off hides its row. A
+switch in More → tinkerglass → Mods → Aircraft List (or in the app); off hides its row. A
 change applies the next time the list opens.
 
 | Settings (two aircraft on) | Select Aircraft on the goggles |

@@ -9,7 +9,7 @@
  *
  * Started by a launch request (tg screencast, the web panel, both through the control link): USB;
  * with --network (tg screencast --serve) the network's link or, when none is up, nothing; with --stop
- * (tg screencast --stop) it only stops a running bridge; or by a press in More → tinkerglass → Apps ($TG_LAUNCHED_BY=menu): it stops a running bridge, or else serves on
+ * (tg screencast --stop) it only stops a running bridge; or by a press on its page in More → tinkerglass → Mods ($TG_LAUNCHED_BY=menu): it stops a running bridge, or else serves on
  * the network mod's link when it is up or coming up (the Network switch), else USB. A bridge holds
  * $TG_RUN_DIR/bridge.lock for its lifetime; one that starts asks the holder to exit first.
  * USB: it takes the video interface (device/lib/usbvideo: one

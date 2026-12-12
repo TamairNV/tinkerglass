@@ -54,7 +54,7 @@ export interface UiState {
   sel: number;
   items: UiItem[];
   modal: UiModal | null;
-  /** the rail's tab, then the page's title when a page is open: "Settings/Background" */
+  /** the rail's tab, then the page's title when a page is open: "Mods/Background" */
   path: string[];
 }
 
@@ -528,7 +528,7 @@ export class UiDriver {
   /** OK, refused on a row or dialog button marked dangerous unless allowed. */
   async ok(): Promise<UiState | null> { return this.press(["OK"]); }
 
-  /** Navigate by labels: "Settings/Background" is the Settings tab, then OK on the row "Background". */
+  /** Navigate by labels: "Mods/Background" is the Mods tab, then OK on the row "Background". */
   async go(path: string): Promise<UiState> {
     const segs = path.split("/").map((p) => p.trim()).filter(Boolean);
     if (!segs.length) this.fail("empty path");

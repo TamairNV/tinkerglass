@@ -48,7 +48,7 @@ function goggles(networkConf: string) {
 }
 
 test("no link up: the bridge does not ask for the network, whatever the mode", () => {
-  for (const conf of ["mode=ap\n", "mode=join\nssid=home\n", "mode=off\n"]) {
+  for (const conf of ["mode=hotspot\n", "mode=join\nssid=home\n", "mode=off\n"]) {
     const g = goggles(conf);
     assert.equal(g.ask("current"), "none", conf);
     assert.ok(!existsSync(join(g.root, "commands.log")));
@@ -58,11 +58,11 @@ test("no link up: the bridge does not ask for the network, whatever the mode", (
 const HOLDER = / holder=(\d+:\d+)$/;
 
 test("the bridge borrows the switch's link and detects its replacement", () => {
-  const g = goggles("mode=ap\nap_ssid=Goggles\n");
+  const g = goggles("mode=hotspot\nap_ssid=Goggles\n");
   g.network("up");
   try {
     const first = g.ask("current");
-    assert.match(first, /^wifi ap wlan0 192\.168\.4\.1 holder=\d+:\d+$/);
+    assert.match(first, /^wifi hotspot wlan0 192\.168\.4\.1 holder=\d+:\d+$/);
     const holder = first.match(HOLDER)![1];
     assert.equal(g.ask("held", holder), "held=1");
     g.network("down");
@@ -74,12 +74,12 @@ test("the bridge borrows the switch's link and detects its replacement", () => {
 });
 
 test("a probe that cannot be started is never signalled or waited for as pid -1", () => {
-  const g = goggles("mode=ap\n");
+  const g = goggles("mode=hotspot\n");
   assert.equal(g.ask("spawnfail"), "start=-1 reaped=1 bad_calls=0");
 });
 
 test("a status that does not answer loses the grant at its bound, and its process is reaped without waiting for it", () => {
-  const g = goggles("mode=ap\n");
+  const g = goggles("mode=hotspot\n");
   const hang = join(g.root, "hang");
   writeFileSync(hang, "#!/bin/sh\nexec sleep 30\n", { mode: 0o700 });
   g.env.TG_NETWORK_BIN = hang;
@@ -87,7 +87,7 @@ test("a status that does not answer loses the grant at its bound, and its proces
 });
 
 test("a cancelled status that survives SIGKILL is given up on at the bound", () => {
-  const g = goggles("mode=ap\n");
+  const g = goggles("mode=hotspot\n");
   const hang = join(g.root, "hang-up");
   writeFileSync(hang, "#!/bin/sh\ntrap '' TERM\nexec sleep 30\n", { mode: 0o700 });
   g.env.TG_NETWORK_BIN = hang;
@@ -95,7 +95,7 @@ test("a cancelled status that survives SIGKILL is given up on at the bound", () 
 });
 
 test("a status that exits at once fails the stuck-probe test cleanly: nothing is signalled, no pid is left to clean up", () => {
-  const g = goggles("mode=ap\n");
+  const g = goggles("mode=hotspot\n");
   const quick = join(g.root, "quick");
   writeFileSync(quick, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
   g.env.TG_NETWORK_BIN = quick;
@@ -103,7 +103,7 @@ test("a status that exits at once fails the stuck-probe test cleanly: nothing is
 });
 
 test("a starting link that goes down is never brought back; cancellation issues no command", () => {
-  const g = goggles("mode=ap\n");
+  const g = goggles("mode=hotspot\n");
   const bin = join(g.root, "network-script"), log = join(g.root, "calls");
   writeFileSync(bin, `#!/bin/sh\nif [ -f "${log}" ]; then echo state=down; else echo state=starting; fi\necho "$*" >> "${log}"\n`, {mode: 0o700});
   g.env.TG_NETWORK_BIN = bin;

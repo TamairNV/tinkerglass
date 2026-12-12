@@ -14,5 +14,6 @@
   "config": {
     "watch_opens": { "type": "bool", "label": "Log opens of UI pictures", "default": false }
   },
-  "home": { "glyph": "settings", "idle": "Not loaded", "hint": "Start it from the web app" }
+  "home": { "glyph": "settings", "idle": "Not loaded", "hint": "Start it from the web app" },
+  "page": { "status": true }
 }

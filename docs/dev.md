@@ -83,7 +83,7 @@ old top-level names (`tg build`, `tg push`, …) still work but are no longer li
 | `./tg config <mod> [k=v...]` | show or change settings |
 | `./tg dev snap [file.png] [--scale=2] [--ui]` / `./tg dev shell [cmd]` | screenshot of what the panel shows (FPV video, front cameras, UI), the display controller's planes (video, both UI layers) read from `/dev/mem` and blended on the PC from its register state (`/proc/display/regcfg`: addresses, strides, crop, alpha, colour matrix). The output names display effects the blend cannot draw (dimming, peaking, zebra, …); read-only, no session needed, at the panel's mode (1920x1080 or 1280x720); a moving video may tear. `--ui`: the UI canvas alone through core.display (needs a session; refused when the UI has drawn nothing since it started, never a stale picture) / root shell, stdout and stderr together, the exit code shown |
 | `./tg dev key DOWN DOWN OK [--snap=ui.png] [--ui]` | press buttons (BACK, OK, UP, DOWN, LEFT, RIGHT), optionally screenshot afterwards (the panel; `--ui`: the UI canvas alone) |
-| `./tg ui <command>` | drive the console by meaning, each step checked against the state the goggles report: `state`, `open`, `go Settings/Background`, `set Volume 35`, `expect …`, `run script.txt` (below, "Driving the UI") |
+| `./tg ui <command>` | drive the console by meaning, each step checked against the state the goggles report: `state`, `open`, `go Mods/Background`, `set Volume 35`, `expect …`, `run script.txt` (below, "Driving the UI") |
 | `./tg uninstall [--purge]` | remove everything (settings kept unless `--purge`), also the temp folder `/data/tinkerglass/tmp` and `/data/local/tmp/tinkerglass-*`; an old version still in use stays on `/vendor`, never started again, until the next install; to delete it now, restart the goggles and run it again |
 
 
@@ -236,9 +236,9 @@ With a session running (`./tg dev push`):
 
 ```sh
 ./tg ui open                              # the console, as a menu tap opens it
-./tg ui go "Settings/Button sounds"       # the Settings tab, then OK on that row
+./tg ui go "Mods/Button sounds"           # the Mods tab, then OK on that row
 ./tg ui set Volume 30                     # toggles, choices, sliders, lists; checked afterwards
-./tg ui expect 'path="Settings/Button sounds" row:Volume=30'
+./tg ui expect 'path="Mods/Button sounds" row:Volume=30'
 ./tg ui back                              # leaves the page (applying staged edits, as Back does)
 ./tg ui state [--json]                    # what is shown: path, rows and values, the selection
 ./tg ui close
@@ -259,7 +259,7 @@ With a session running (`./tg dev push`):
   `note`, `focus` (rail or content), `sel` (the selected row's label), `modal` (its kind),
   `option`, `rail`, `app`, `view` and `row:<label>` (that row's value; `40` matches `40%`, `on`
   matches `1`). Terms are separate arguments, or one argument with quoted values inside
-  (`'path="Settings/Button sounds" row:Volume=30'`). A failure prints what is on screen.
+  (`'path="Mods/Button sounds" row:Volume=30'`). A failure prints what is on screen.
 - **Guard rails**: no key goes out unless one of our apps has the screen (else it would reach
   DJI's UI underneath), a batch stops at a key that closed the app, and no key goes out once the
   app took one `tg ui` did not press (someone on the buttons: the selection may have moved). OK

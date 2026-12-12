@@ -45,7 +45,7 @@ export function installedNetwork(config: Record<string, string>): Network {
 }
 
 const MODE: Record<Mode, string> = {
-  ap: "ap: the goggles' own Wi-Fi hotspot",
+  hotspot: "hotspot: the goggles' own Wi-Fi hotspot",
   join: "join: the goggles join a Wi-Fi network",
 };
 const BAND: Record<Band, string> = {
@@ -68,10 +68,10 @@ export function networkText(n: Network, showPsk: boolean): string {
     `band:      ${BAND[n.band]}`,
     `country:   ${n.country || FALLBACK_COUNTRY} (5 GHz hotspot; --country=CC overrides)`,
   ];
-  lines.push(`address:   ${n.mode === "ap" ? AP_ADDRESS : "given by the network's DHCP"}`);
+  lines.push(`address:   ${n.mode === "hotspot" ? AP_ADDRESS : "given by the network's DHCP"}`);
   for (const [f, why] of Object.entries(problems(n))) lines.push(`warning: the network program refuses the stored --${f}: it ${why}`);
   lines.push(
-    "The More → tinkerglass → Apps → Network switch starts or stops the link (the mode only picks which); More → tinkerglass → Apps → Screen Cast uses it while it is up, else USB. A change of mode or settings in use applies at once.",
+    "The More → tinkerglass → Mods → Network switch starts or stops the link (the mode only picks which); More → tinkerglass → Mods → Screen Cast uses it while it is up, else USB. A change of mode or settings in use applies at once.",
     "watch:     tg screencast (USB); on the network start it with tg screencast --serve, then use --discover or --host=ADDRESS (no password: anyone on that network can watch)",
   );
   return lines.join("\n");
@@ -80,7 +80,7 @@ export function networkText(n: Network, showPsk: boolean): string {
 /** For --json: the password's state, its value only with `showPsk`. */
 export function networkJson(n: Network, showPsk: boolean) {
   const { psk, ap_psk, ...rest } = n;
-  return { ...rest, pskState: pskState(ap_psk), ...(showPsk ? { psk, ap_psk } : {}), address: n.mode === "ap" ? AP_ADDRESS : null, problems: problems(n) };
+  return { ...rest, pskState: pskState(ap_psk), ...(showPsk ? { psk, ap_psk } : {}), address: n.mode === "hotspot" ? AP_ADDRESS : null, problems: problems(n) };
 }
 
 export const NETWORK_USAGE = `tg network [--mode=${MODES.join("|")}] [--ssid=JOIN_NAME] [--psk=JOIN_PASSWORD] [--ap_ssid=HOTSPOT_NAME] [--ap_psk=HOTSPOT_PASSWORD] [--hotspot_5g=on|off] [--channel=${LIMITS.channelMin}..${LIMITS.channelMax}] [--channel_5g=${CHANNELS_5G.join("|")}] [--band=${BANDS.join("|")}] [--country=CC] [--show-psk]`;

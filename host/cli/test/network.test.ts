@@ -10,13 +10,13 @@ import { commands } from "../src/registry.ts";
 const flags = (o: Record<string, string | true>) => new Map(Object.entries(o));
 
 test("tg config network rejects the retired off mode before opening a device", async () => {
-  await assert.rejects(async () => commands.config!.run({ cmd: "config", pos: ["network", "mode=off"], flags: flags({ serial: true }), json: false }, () => {}), /mode must be ap or join/);
+  await assert.rejects(async () => commands.config!.run({ cmd: "config", pos: ["network", "mode=off"], flags: flags({ serial: true }), json: false }, () => {}), /mode must be hotspot or join/);
 });
 
 test("tg network turns flags into checked settings", () => {
   assert.deepEqual(networkChanges(flags({ mode: "join", ssid: "home net", psk: "", channel: "11", json: true })),
     { mode: "join", ssid: "home net", psk: "", channel: 11 });
-  assert.throws(() => networkChanges(flags({ mode: "hotspot" })), /--mode must be ap or join/);
+  assert.throws(() => networkChanges(flags({ mode: "ap" })), /--mode must be hotspot or join/);
   assert.throws(() => networkChanges(flags({ psk: "short" })), /--psk must be empty .* or 8 to 63/);
   assert.throws(() => networkChanges(flags({ psk: true })), /--psk= for an open network/);
   assert.throws(() => networkChanges(flags({ ssid: "a".repeat(33) })), /--ssid must be 1 to 32 bytes/);
@@ -27,14 +27,14 @@ test("tg network turns flags into checked settings", () => {
   assert.throws(() => networkChanges(flags({ channel_5g: "52" })), /--channel_5g must be 36, 40, 44, 48/);
   assert.throws(() => networkChanges(flags({ band: "5.8" })), /--band must be both, 5low, 5, 24/);
   assert.deepEqual(networkChanges(flags({ band: "auto" })), { band: "both" });
-  assert.throws(() => networkChanges(flags({ mode: "off" })), /--mode must be ap or join/);
+  assert.throws(() => networkChanges(flags({ mode: "off" })), /--mode must be hotspot or join/);
   assert.throws(() => networkChanges(flags({ country: "de" })), /--country must be a two-letter country code/);
   assert.throws(() => networkChanges(flags({ password: "secret123" })), /unknown flag --password/);
   assert.throws(() => networkChanges(flags({ port: "47800" })), /unknown flag --port/);
 });
 
 test("the password is shown only when asked for", () => {
-  const n = { ...DEFAULTS, mode: "ap" as const, ap_psk: "my secret pass" };
+  const n = { ...DEFAULTS, mode: "hotspot" as const, ap_psk: "my secret pass" };
   assert.doesNotMatch(networkText(n, false), /my secret pass/);
   assert.doesNotMatch(JSON.stringify(networkJson(n, false)), /my secret pass/);
   assert.equal(networkJson(n, false).pskState, "set");
@@ -46,7 +46,7 @@ test("the password is shown only when asked for", () => {
 });
 
 test("the join band and default hotspot country show", () => {
-  const n = { ...DEFAULTS, mode: "ap" as const, channel_5g: "36", band: "5low" as const };
+  const n = { ...DEFAULTS, mode: "hotspot" as const, channel_5g: "36", band: "5low" as const };
   const text = networkText(n, false);
   assert.match(text, /channel: {3}36 \(5 GHz, --channel_5g, hotspot only\)/);
   assert.match(text, /band: {6}5low: 5 GHz channels 36 to 48 only/);
@@ -64,7 +64,7 @@ test("tg network refuses a stray word (`--serial S`, `--psk secret`) without rep
     assert.throws(() => networkChanges(flags({ [field]: true, "sentinel-passphrase": true })), (e) => !String(e).includes("sentinel-passphrase"), field);
   }
   assert.throws(() => installedNetwork({}), /no network mod/);
-  assert.equal(installedNetwork({ mode: "ap" }).mode, "ap");
+  assert.equal(installedNetwork({ mode: "hotspot" }).mode, "hotspot");
 });
 
 test("a tgd config answer that is not JSON is not echoed: it can carry the passwords", async () => {

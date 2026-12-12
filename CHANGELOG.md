@@ -9,16 +9,21 @@ manifest's `sdk` and `requires` ([docs/mods.md](docs/mods.md)). Newest first.
 
 - [tg_request.h](device/sdk/tg_request.h): launch requests, one file each.
 - [tg_status.h](device/sdk/tg_status.h): a mod's status file.
-- Manifest: the `home` block, and `kind` and `state` on a `menu` entry.
-- UI toolkit: console panes, icons and the mono font.
+- Manifest: the `home` and `page` blocks, and `kind` and `state` on a `menu` entry.
+- Manifest: at most 32 settings, at most 6 of them `string` (limits `settings_fields`, `settings_strings`).
+- Manifest: `page_label` on any `menu` entry that is not hidden (its row's label on the mod's page). It
+  replaces `in_settings`, which was only for an app's row on the Settings page and is now ignored.
+- UI toolkit: console panes, icons and the mono font; a pane's `pinned` rows stay at its foot.
 - Removed from the UI toolkit: `tg_ui_list`, `tg_ui_note` and `TG_ITEM_LINK` (now `TG_ITEM_SUBMENU`). A
   mod that used them builds again only after porting; mods already built keep working.
 - Mod release archives built with an older SDK of the same major are accepted.
 
 ### core.settings 1.3.0
 
-- The console: Home with rows, cards and pills from `home`; Apps with `app`, `toggle`, `action` and
-  `hidden` entries; Logs.
+- The console: Home with rows, cards and pills from `home`; Mods, in name order, one page per mod that starts with
+  its `app`, `toggle` and `action` entries (`hidden` ones are not listed), then its status card (with
+  `page`), its settings and, read-only, its `string` settings; Logs. The Apps and Settings categories are gone:
+  nothing starts from the list itself.
 
 ### core.menu 1.1.0
 

@@ -168,6 +168,8 @@
     "link_ready_max_ms": 30000,
     "link_accept_ms": 10000,
     "menu_entries": 32,
+    "settings_fields": 32,
+    "settings_strings": 6,
     "popup_slide_ms": 220,
     "analog_search_fresh_min": 10
   },

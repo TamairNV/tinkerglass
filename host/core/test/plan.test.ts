@@ -114,20 +114,19 @@ test("menu file: a kind and its state follow the args; validation refuses bad on
   assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", kind: "menu" }] }), /\/menu\/0\/kind/);
 });
 
-test("in_settings: the settings file names the entry the page starts; validation refuses what the page cannot do", () => {
+test("open: every entry that is not hidden is a first row of the mod's page, by priority, named by page_label", () => {
   const base = { schema: 2, id: "tool", name: "Tool", version: "1", summary: "s", build: { bins: { b: { src: ["b.c"] } } },
     config: { k: { type: "bool", label: "K", default: true } } };
-  const m = validateManifest({ ...base, menu: [{ label: "Stop", run: "b", kind: "hidden" }, { label: "Tool", run: "b", in_settings: "Open it" }] });
-  assert.match(settingsText([{ manifest: m, files: [] }]), /^bool\ttool\tk\t1\tK\nopen\ttool\ttool\.1\tOpen it\n$/m);
-  const none = validateManifest({ ...base, menu: [{ label: "Tool", run: "b" }] });
-  assert.doesNotMatch(settingsText([{ manifest: none, files: [] }]), /^open\t/m);
-  const noFields = validateManifest({ ...base, config: undefined, home: { glyph: "cast" }, menu: [{ label: "Tool", run: "b", in_settings: "Open" }] });
-  assert.doesNotMatch(settingsText([{ manifest: noFields, files: [] }]), /^open\t/m, "a page exists only with settings");
+  const m = validateManifest({ ...base, menu: [{ label: "Stop", run: "b", kind: "hidden" }, { label: "Tool", run: "b", page_label: "Open it", priority: 20 },
+    { label: "Switch", run: "b", kind: "toggle", state: "tool/b.pid", priority: 10 }] });
+  assert.match(settingsText([{ manifest: m, files: [] }]), /^mod\ttool\tTool\nopen\ttool\ttool\.2\tSwitch\nopen\ttool\ttool\.1\tOpen it\nbool\ttool\tk\t1\tK\n$/m);
+  const noFields = validateManifest({ ...base, config: undefined, menu: [{ label: "Tool", run: "b" }] });
+  assert.equal(settingsText([{ manifest: noFields, files: [] }]), "tinkerglass-settings\t1\nmod\ttool\tTool\nopen\ttool\ttool.0\tTool\n",
+    "a mod with entries alone has a page too");
   for (const bad of ["", "a\tb", "a|b", "x".repeat(25)]) {
-    assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", in_settings: bad }] }), /in_settings must match pattern/);
+    assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", page_label: bad }] }), /page_label must match pattern/);
   }
-  assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", kind: "action", in_settings: "Go" }] }), /starts an app/);
-  assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", in_settings: "A" }, { label: "y", run: "b", in_settings: "B" }] }), /only one/);
+  assert.throws(() => validateManifest({ ...base, menu: [{ label: "x", run: "b", kind: "hidden", page_label: "Go" }] }), /hidden entry/);
 });
 
 test("home and config text the settings file carries: no tab, line break, | or NUL", () => {
@@ -199,6 +198,17 @@ test("live settings: validated, and only a change of a non-live key needs a relo
   const bad = structuredClone(m) as unknown as { config: Record<string, { live: unknown }> };
   bad.config.tone.live = "yes";
   assert.throws(() => validateManifest(bad), /live/);
+});
+
+test("a mod has no more settings than its page on the goggles holds: 32, of which 6 strings", () => {
+  const base = { schema: 2, id: "xy", name: "x", version: "1", summary: "s", build: { preload: { src: ["a.c"] } } };
+  const many = (bools: number, strings: number) => validateManifest({ ...base, config: Object.fromEntries([
+    ...Array.from({ length: bools }, (_, i) => [`b${i}`, { type: "bool", label: `B ${i}`, default: false }]),
+    ...Array.from({ length: strings }, (_, i) => [`s${i}`, { type: "string", label: `S ${i}`, default: "" }]),
+  ]) });
+  assert.equal(Object.keys(many(26, 6).config!).length, 32, "at both limits");
+  assert.throws(() => many(27, 6), /config: 33 settings; a mod's page on the goggles holds 32/);
+  assert.throws(() => many(0, 7), /config: 7 string settings; a mod's page on the goggles shows 6/);
 });
 
 test("secret settings: only on a string, true or false", () => {

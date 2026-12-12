@@ -25,7 +25,7 @@ test("the console reports what it shows: rail, rows, selection, a dialog, closed
     assert.equal(s.app, "settings");
     assert.equal(s.focus, "rail");
     assert.deepEqual(s.path, ["Home"]);
-    assert.deepEqual(s.rail.map((r) => r.label), ["Home", "Apps", "Settings", "Logs", "System"]);
+    assert.deepEqual(s.rail.map((r) => r.label), ["Home", "Mods", "Logs", "System"]);
     const text = readFileSync(rig.run(device.files.ui_state), "utf8");
     assert.match(text, /^tgui\t1\nseq\t\d+\nreq\thost-\S+\npid\t\d+\napp\tsettings\nopen\t1\nkeys\t0\n/);
     await d.tab("System");
@@ -46,8 +46,8 @@ test("a command in a new process (a new driver) reads the state before its first
   await withRig(async (rig, d) => {
     await d.open();
     const fresh = new UiDriver(rig.transport);
-    assert.match(await runUiCommand(fresh, ["tab", "Apps"]), /settings: Apps/);
-    assert.match(await runUiCommand(new UiDriver(rig.transport), ["go", "Settings/Level"]), /Settings \/ Level/);
+    assert.match(await runUiCommand(fresh, ["tab", "Mods"]), /settings: Mods/);
+    assert.match(await runUiCommand(new UiDriver(rig.transport), ["go", "Mods/Level"]), /Mods \/ Level/);
   });
 });
 
@@ -62,8 +62,8 @@ test("every key is acknowledged: a key that changes nothing on screen still move
 
 test("go, set and back: a live choice, a toggle, a slider and a picker, each checked and saved", async () => {
   await withRig(async (rig, d) => {
-    const s = await d.go("Settings/Background");
-    assert.deepEqual(s.path, ["Settings", "Background"]);
+    const s = await d.go("Mods/Background");
+    assert.deepEqual(s.path, ["Mods", "Background"]);
     assert.equal(s.page, true);
     await d.set("Screensaver", "Background");
     assert.match(rig.conf("background"), /screensaver=Background/);
@@ -78,8 +78,8 @@ test("go, set and back: a live choice, a toggle, a slider and a picker, each che
     assert.match(rig.conf("background"), /screensaver=DJI pictures/);
     await assert.rejects(d.set("Screensaver", "Nope"), /no option "Nope" \(options: DJI pictures, Background, My picture\)/);
 
-    await d.go("Settings/Level");
-    assert.deepEqual(d.state!.path, ["Settings", "Level"]);
+    await d.go("Mods/Level");
+    assert.deepEqual(d.state!.path, ["Mods", "Level"]);
     await d.set("Volume", "35");
     assert.match(rig.conf("level"), /volume=35/);
     await d.set("Volume", "40%");
@@ -88,7 +88,7 @@ test("go, set and back: a live choice, a toggle, a slider and a picker, each che
     await d.set("Volume", "40");
 
     // a staged (not live) value: Back applies it and asks for the reload
-    await d.go("Settings/Background");
+    await d.go("Mods/Background");
     await d.set("Background", "Stars");
     assert.doesNotMatch(rig.conf("background"), /picture=/);
     await d.back();
@@ -176,8 +176,8 @@ test("scripts: one command per line, expect and wait checked, stop at the first 
     const steps = await runUiScript(d, [
       "# tour",
       "open",
-      "go Settings/Level",
-      "expect path=Settings/Level row:Volume=40",
+      "go Mods/Level",
+      "expect path=Mods/Level row:Volume=40",
       "set Volume 50",
       "wait row:Volume=50% --timeout=2000",
       "expect row:Volume=45",
@@ -262,7 +262,7 @@ test("a key count past the expected one after our key is a key we did not press:
 
 test("predicate arguments: one term each, or one argument with quoted values inside", () => {
   assert.deepEqual(predicateArgs(["sel=Reboot goggles", "nomodal"]), ["sel=Reboot goggles", "nomodal"]);
-  assert.deepEqual(predicateArgs(['path="Settings/Button sounds" row:Volume=30']), ["path=Settings/Button sounds", "row:Volume=30"]);
+  assert.deepEqual(predicateArgs(['path="Mods/Button sounds" row:Volume=30']), ["path=Mods/Button sounds", "row:Volume=30"]);
 });
 
 test("the state parser: a missing or foreign file is no state; a closed app has no path", () => {

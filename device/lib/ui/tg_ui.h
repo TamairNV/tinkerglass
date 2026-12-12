@@ -144,6 +144,8 @@ typedef struct {
     int nlive;
     const tg_ui_item *items;
     int n, sel;
+    int pinned;           /* the last `pinned` items (before a trailing bar): read-only rows held at the pane's foot,
+                           * above the bar, while the rows above them scroll; they scroll too if they need over half */
     const char *hint;     /* after the key hint, e.g. "BACK  close" */
 } tg_ui_screen;
 

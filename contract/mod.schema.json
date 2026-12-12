@@ -70,6 +70,15 @@
       "additionalProperties": { "$ref": "#/$defs/dataSlot" }
     },
     "home": { "$ref": "#/$defs/home" },
+    "page": {
+      "description": "The mod's page in the goggles' console (docs/mods.md, The console): status true shows the status card home's status file feeds, with idle and hint defaulting to home's. Runtime requires home for status.",
+      "type": "object",
+      "properties": {
+        "status": { "type": "boolean" },
+        "idle": { "allOf": [{ "$ref": "#/$defs/homeText" }, { "maxLength": 48 }] },
+        "hint": { "allOf": [{ "$ref": "#/$defs/homeText" }, { "maxLength": 64 }] }
+      }
+    },
     "web": {
       "type": "object",
       "properties": { "panel": { "$ref": "#/$defs/relativePath" } }
@@ -218,8 +227,8 @@
         "args": { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z0-9._,:=/+-]{1,64}$" } },
         "priority": { "type": "number" },
         "kind": { "enum": ["app", "toggle", "action", "hidden"] },
-        "in_settings": {
-          "description": "Label of a row on the mod's Settings page that starts this app; one entry per mod, kind app only (checked at runtime).",
+        "page_label": {
+          "description": "The label of this entry's row on the mod's page in the console (default: label); not on a hidden entry (checked at runtime).",
           "type": "string",
           "pattern": "^[^\\t\\r\\n|\\u0000]{1,24}$"
         },

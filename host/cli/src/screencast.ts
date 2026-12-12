@@ -124,7 +124,7 @@ function connectBridge(e: Endpoint): Promise<Socket> {
 async function openBridge(o: ScreencastOpts): Promise<Pipe> {
   const udp = o.discoveryPort ?? DISCOVERY_PORT;
   const e = o.host ? parseEndpoint(o.host) : await discover(o.log, udp);
-  if (!e) throw new Error(`no Screen Cast bridge answered discovery on UDP ${udp} (switch More → tinkerglass → Apps → Network on (tg network picks hotspot or join), start Screen Cast on the goggles, and join the same network; a discovery_port other than ${DISCOVERY_PORT} needs --discovery-port)`);
+  if (!e) throw new Error(`no Screen Cast bridge answered discovery on UDP ${udp} (switch More → tinkerglass → Mods → Network on (tg network picks hotspot or join), switch Screen Cast on with the switch at the top of its page (More → tinkerglass → Mods → Screen Cast), and join the same network; a discovery_port other than ${DISCOVERY_PORT} needs --discovery-port)`);
   o.log(`connecting to ${e.host}:${e.port}`);
   return socketPipe(await connectBridge(e));
 }

@@ -31,8 +31,8 @@ Or the Screen Cast panel in the web app (format "H.264 liveview", the default; "
 is shown with a canvas conversion of the NV12 frames). The liveview decodes with WebCodecs, so
 it needs a browser that has them, e.g. Chrome or Edge, and says so when it does not. Both start
 the bridge through the control link (control 0), so the goggles must be in the tinkerglass USB
-mode with the mods running; ADB is not needed. More → tinkerglass → Apps → Screen Cast on the goggles starts the
-bridge too: a PC then has 30 s to connect.
+mode with the mods running; ADB is not needed. On the goggles, More → tinkerglass → Mods → Screen Cast
+opens its page; OK on its **Screen Cast** switch starts the bridge too: a PC then has 30 s to connect.
 
 `--tcp` listens on 127.0.0.1 only, but every program and every user account on this computer
 that connects to the port gets the video; on a shared computer use ffplay, `--out` or `--stdout`.
@@ -110,14 +110,15 @@ them rather than a fake one.
   frame size, or the service dying.
 - **Home**: the bridge writes `status` in its run directory ([docs/mods.md](../../docs/mods.md),
   Home) while it runs: starting (amber), waiting for a PC on USB or a viewer on the network's
-  address and port (blue), casting (green, with the stream format beside each viewer). It removes the file when it exits; the Apps
-  switch is on while the file's `pid` lives.
+  address and port (blue), casting (green, with the stream format beside each viewer). It removes the file when it exits; the switch
+  on its page is on while the file's `pid` lives.
 
 ## Over the network
 
 The link is the [Network mod](../network/README.md)'s (Screen Cast requires it: a build or install
 of Screen Cast carries it), and the Network switch is the only thing that turns it on: switch Network
-on first (More → tinkerglass → Apps → Network; its Mode setting picks hotspot or join), then Screen Cast.
+on first (More → tinkerglass → Mods → Network, then OK on the switch at the top of its page; its Mode
+setting picks hotspot or join), then the Screen Cast switch on its own page.
 Screen Cast never starts a link and has no setting for one. When the link is up or coming up, the
 menu entry reads `network status` (waiting while the link is starting) and serves the same
 protocol as over USB (the wire format below, no new records) on TCP port `port` (47800) of the
@@ -133,11 +134,11 @@ back to USB, when the link is not up; `--stop` only stops a running bridge. `tg 
 and `--stop` send those requests over ADB, so a cast can be started and ended from a script:
 
 ```sh
-tg network --mode=ap --ap_psk='a long passphrase'  # or --mode=join --ssid=home --psk='…'
-# on the goggles: More → tinkerglass → Apps → Network on, then Apps → Screen Cast; on the PC:
-tg screencast --host=192.168.4.1                    # ap, once the PC has joined the hotspot
-tg screencast --discover                            # ap or join: finds the goggles
-tg screencast --serve                               # start the network cast from the PC (ADB), instead of the Apps switch
+tg network --mode=hotspot --ap_psk='a long passphrase'  # or --mode=join --ssid=home --psk='…'
+# on the goggles: More → tinkerglass → Mods → Network on, then Mods → Screen Cast on; on the PC:
+tg screencast --host=192.168.4.1                    # hotspot, once the PC has joined the hotspot
+tg screencast --discover                            # hotspot or join: finds the goggles
+tg screencast --serve                               # start the network cast from the PC (ADB), instead of the switch on its page
 tg screencast --stop                                # end it (a watching PC gets DONE; the link stays up)
 ```
 

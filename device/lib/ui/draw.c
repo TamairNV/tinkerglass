@@ -723,6 +723,17 @@ static int first_visible(const tg_ui_item *items, int n, int target, int height)
     return first;
 }
 
+/* whether the rows from `first` all fit in `height` */
+static int rows_fit(const tg_ui_item *items, int n, int first, int height) {
+    int used = 0;
+    for (int i = first; i < n; i = next_row(items, n, i)) {
+        used += item_h(&items[i]);
+        if (used > height) return 0;
+        used += item_gap(&items[i]);
+    }
+    return 1;
+}
+
 static const char *pane_keys(const tg_ui_item *it) {
     switch (it->kind) {
     case TG_ITEM_SUBMENU: return "OK  open";
@@ -871,7 +882,15 @@ void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
     int hints_y = c.y + c.h - PAD - 37;
     int bar_index = s->n && s->items[s->n - 1].kind == TG_ITEM_BAR ? s->n - 1 : -1;
     int bar_y = hints_y - 12 - P_BAR;
-    int bottom = bar_index >= 0 ? bar_y - 12 : hints_y - 12;
+    int foot = bar_index >= 0 ? bar_y - 12 : hints_y - 12;
+    int rows = bar_index >= 0 ? bar_index : s->n;
+    int pin = s->pinned > 0 && s->pinned <= rows ? s->pinned : 0, pin_h = 0;
+    for (int i = rows - pin; i < rows; i++) pin_h += item_h(&s->items[i]) + (i + 1 < rows ? item_gap(&s->items[i]) : 0);
+    /* contract limits.settings_strings (6) keeps a console page's strings and header (272 px) under this
+     * half of the pane even with an Apply bar (309 px) */
+    if (pin_h > (foot - top) / 2) pin = pin_h = 0;
+    int pin_y = foot - pin_h;
+    int bottom = pin ? pin_y - 12 : foot;
 
     tg_ui_rect(ui, rail.x, rail.y, rail.w, rail.h, 28, C_RAIL);
     tg_ui_outline(ui, rail.x, rail.y, rail.w, rail.h, 28, 1, C_LINE);
@@ -887,46 +906,66 @@ void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
 
     draw_head(ui, s, c, px, pw);
     ui->row_box_ok = 0;
-    int n = bar_index >= 0 ? bar_index : s->n;
+    int n = rows - pin;
     int sel = s->focus ? s->sel : -1;
-    int target = sel == bar_index && bar_index >= 0 ? n - 1 : sel;
+    int target = sel >= n ? n - 1 : sel;
     int first = first_visible(s->items, n, target, bottom - top);
-    int y = top, more = 0;
+    /* rows hidden below: a marker under the last row shown says how many, in room kept for it */
+    int mark_h = tg_ui_line_height(ui, TG_FONT_SMALL) + 8;
+    if (!rows_fit(s->items, n, first, bottom - top)) {
+        bottom -= mark_h;
+        first = first_visible(s->items, n, target, bottom - top);
+    }
+    int y = top, end = top, more = 0;
     for (int i = first; i < n;) {
         const tg_ui_item *it = &s->items[i];
         int k = next_row(s->items, n, i) - i;
         if (it->kind == TG_ITEM_HERO) {
             int h = item_h(it);
-            if (y + h > bottom) { more = 1; break; }
+            if (y + h > bottom) { more = n - i; break; }
             int tw = (pw - P_HERO_GAP * (k - 1)) / k;
             for (int j = 0; j < k; j++) {
                 pb r = { px + j * (tw + P_HERO_GAP), y, tw, h };
                 draw_hero(ui, &s->items[i + j], r);
             }
+            end = y + h;
             y += h + item_gap(it);
             i += k;
             continue;
         }
         if (strip_item(it->kind)) {
-            if (y + P_STRIP > bottom) { more = 1; break; }
+            if (y + P_STRIP > bottom) { more = n - i; break; }
             pb r = { px, y, pw, P_STRIP };
             draw_strip(ui, it, k, r, sel - i, s->focus);
+            end = y + P_STRIP;
             y += P_STRIP + P_STRIP_GAP;
             i += k;
             continue;
         }
         int h = item_h(it);
-        if (y + h > bottom) { more = 1; break; }
+        if (y + h > bottom) { more = n - i; break; }
         pb r = { px, y, pw, h };
         pane_row(ui, it, r, i == sel && s->focus == 1);
         if (i == sel) {
             ui->row_box[0] = r.x; ui->row_box[1] = r.y; ui->row_box[2] = r.w; ui->row_box[3] = r.h;
             ui->row_box_ok = 1;
         }
+        end = y + h;
         y += h + item_gap(it);
         i++;
     }
+    if (more) {
+        char m[32];
+        snprintf(m, sizeof m, "···  %d more", more);
+        tg_ui_text(ui, TG_FONT_SMALL, px + (pw - tg_ui_text_width(ui, TG_FONT_SMALL, m)) / 2, end + 6, m, C_ACCENT);
+    }
     if (first > 0) tg_ui_text(ui, TG_FONT_SMALL, px + pw / 2, top - 28, "···", C_MUTED);
+    for (int i = n, py = pin_y; i < rows; i++) {
+        const tg_ui_item *it = &s->items[i];
+        pb r = { px, py, pw, item_h(it) };
+        pane_row(ui, it, r, i == sel && s->focus == 1);
+        py += r.h + item_gap(it);
+    }
     if (bar_index >= 0) {
         pb r = { px, bar_y, pw, P_BAR };
         draw_bar(ui, &s->items[bar_index], r, sel == bar_index && s->focus == 1);
@@ -944,9 +983,7 @@ void tg_ui_pane(tg_ui *ui, const tg_ui_screen *s) {
         if (k && s->hint && *s->hint) snprintf(line, sizeof line, "%s   ·   %s", k, s->hint);
         else snprintf(line, sizeof line, "%s", k ? k : s->hint ? s->hint : "");
     }
-    int morew = more ? tg_ui_text_width(ui, TG_FONT_SMALL, "···  more") : 0;
-    if (more) tg_ui_text(ui, TG_FONT_SMALL, px + pw - morew, hints_y, "···  more", C_ACCENT);
-    hint_line(ui, px, hints_y, pw - (morew ? morew + 18 : 0), line);
+    hint_line(ui, px, hints_y, pw, line);
 }
 
 /* ---- the overlays ------------------------------------------------------- */

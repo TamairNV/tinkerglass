@@ -47,7 +47,7 @@ cd host/web && npx svelte-kit sync && npx svelte-check --tsconfig ./tsconfig.jso
 ./tg adb                     # root ADB over USB (DUML); every ADB connection makes SELinux permissive
 ./tg status | ./tg doctor (tools + goggles) | ./tg dev snap [--scale=2]
 ./tg logs --all --since=session --grep=<regex>   # one timeline: tinkerglass, bridge (B), kernel (K)
-./tg ui go "Settings/Button sounds" && ./tg ui set Volume 30   # drive our console by meaning (docs/dev.md)
+./tg ui go "Mods/Button sounds" && ./tg ui set Volume 30   # drive our console by meaning (docs/dev.md)
 ./tg ui state | ./tg ui expect "row:Volume=30" | ./tg ui run steps.txt
 ./tg dev key DOWN OK --snap=ui.png   # raw buttons + screenshot: DJI's own UI only
 ./tg dev open pcdisplay              # start a mod's app as a menu tap does (no key sequences)

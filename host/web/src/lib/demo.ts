@@ -142,7 +142,7 @@ export async function demo(name: string) {
       }
       app.status = s; app.screen = "overview";
       const config: Record<string, Record<string, string>> = {
-        network: base === "network-join" ? { mode: "join", ssid: "home", psk: "correct horse" } : { mode: "ap" },
+        network: base === "network-join" ? { mode: "join", ssid: "home", psk: "correct horse" } : { mode: "hotspot" },
         screencast: {},
       };
       const g = app.g!;

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -16,7 +17,7 @@
 #include "tgc.h"
 
 #define MAX_MODS 32
-#define MAX_FIELDS 32
+#define MAX_FIELDS TG_LIMIT_SETTINGS_FIELDS   /* the manifest check keeps a mod within it */
 #define MAX_OPTS 12
 #define MAX_WHEN 4   /* contract/mod.schema.json, config `when` */
 #define TXT 64
@@ -31,11 +32,14 @@ typedef struct {
     const char *key, *label, *def, *unit, *opt[MAX_OPTS];
     const char *when_key[MAX_WHEN], *when_values[MAX_WHEN];   /* values: a|b|… */
     char value[TGC_CFG_VALUE], orig[TGC_CFG_VALUE];
-    int kind, nopt, min, max, step, live, nwhen;
+    int kind, nopt, min, max, step, live, secret, nwhen;      /* kind TG_ITEM_ROW: a string, set in the web app only */
 } field_t;
 
+#define MAX_OPEN TG_LIMIT_MENU_ENTRIES
 typedef struct {
-    const char *id, *name, *open_id, *open_label;   /* open_*: a menu entry its page starts (plan.ts, "open") */
+    const char *id, *name;
+    const char *open_id[MAX_OPEN], *open_label[MAX_OPEN];   /* the menu entries its page starts (plan.ts, "open") */
+    int app[MAX_OPEN], napp, nopen;                        /* app: those of them in this install's menu */
     field_t f[MAX_FIELDS];
     int nf;
 } modset_t;
@@ -46,7 +50,7 @@ static int g_nmods;
 #define MAX_APPS TG_LIMIT_MENU_ENTRIES   /* the menu's mods have no other launch path */
 enum { APP_APP, APP_TOGGLE, APP_ACTION };
 typedef struct {
-    const char *id, *label, *state;
+    const char *id, *label, *subtitle, *state;
     int kind, on, want, after;   /* after: listed for the next UI (the reload at closing would stop it) */
     int64_t until;
 } app_t;
@@ -54,10 +58,11 @@ static app_t g_apps[MAX_APPS];
 static int g_napps;
 
 typedef struct {
-    const char *label, *glyph, *idle, *hint, *footer;
+    const char *id, *label, *glyph, *idle, *hint, *footer;
+    const char *page_idle, *page_hint;   /* the card on the mod's page (page != 0): its own wording, else idle and hint */
     char path[TGC_PATH_MAX];
     struct stat file;
-    int order, card, live;
+    int order, card, page, live;
     tg_status st;
 } home_t;
 static home_t g_home[MAX_MODS];
@@ -251,6 +256,7 @@ static void load_apps(void) {
                 : !strcmp(kind, "action") ? APP_ACTION : APP_APP;
         a->id = t[0];
         a->label = t[2];
+        a->subtitle = t[3];
         if (a->kind == APP_TOGGLE) a->state = t[8];
         a->want = -1;
         g_napps++;
@@ -278,6 +284,7 @@ static void add_field(modset_t *m, char **t, int n) {
     if (m->nf == MAX_FIELDS) return;
     field_t f = { .key = t[2], .def = t[3], .label = t[4], .unit = "" };
     if (!strcmp(t[0], "bool")) f.kind = TG_ITEM_TOGGLE;
+    else if (!strcmp(t[0], "string")) f.kind = TG_ITEM_ROW;
     else if (!strcmp(t[0], "enum") && n >= 6) {
         char *opts[MAX_OPTS];
         f.nopt = split(t[5], '|', opts, MAX_OPTS);
@@ -320,11 +327,12 @@ static int shown(modset_t *m, const field_t *f) {
     return 1;
 }
 
-/* the page's row of field i (the rows are the shown fields, then the bar) */
-static int field_row(modset_t *m, int i) {
-    int row = 0;
-    for (int k = 0; k < i; k++) row += shown(m, &m->f[k]);
-    return row;
+/* the mod the next line belongs to: the one being read, else a new one */
+static modset_t *mod_slot(modset_t *m) {
+    if (m) return m;
+    if (g_nmods == MAX_MODS) return NULL;
+    memset(&g_mods[g_nmods], 0, sizeof g_mods[g_nmods]);
+    return &g_mods[g_nmods];
 }
 
 static int load_schema(void) {
@@ -346,32 +354,81 @@ static int load_schema(void) {
         if (!id || n < 2 || strcmp(t[1], id)) continue;
         if (!strcmp(t[0], "home") && n >= 8 && g_nhome < MAX_MODS) {
             home = &g_home[g_nhome++];
-            *home = (home_t){ .order = integer(t[2]), .glyph = t[3], .label = t[5], .idle = t[6], .hint = t[7] };
+            *home = (home_t){ .id = id, .order = integer(t[2]), .glyph = t[3], .label = t[5], .idle = t[6], .hint = t[7] };
             char rel[2 * TXT + 2];
             snprintf(rel, sizeof rel, "%s/%s", run_name(id), t[4]);
             tgc_join(home->path, sizeof home->path, TG_PATH_RUN, rel);
         } else if (!strcmp(t[0], "card") && home) home->card = 1;
         else if (!strcmp(t[0], "footer") && home && n >= 3) home->footer = t[2];
+        else if (!strcmp(t[0], "page") && home && n >= 4) {
+            home->page = 1;
+            home->page_idle = *t[2] ? t[2] : home->idle;
+            home->page_hint = *t[3] ? t[3] : home->hint;
+            modset_t *dst = mod_slot(m);   /* the card alone makes a page, without settings or entries */
+            if (dst && !m) { m = dst; m->id = id; m->name = name; g_nmods++; }
+        }
         else if (!strcmp(t[0], "log") && home && n >= 4) source_add(t[2], id, t[3]);
-        else if (!strcmp(t[0], "open") && m && n >= 4) {
-            m->open_id = t[2];
-            m->open_label = t[3];
-        } else if (!strcmp(t[0], "live") && m && n >= 3) {
+        else if (!strcmp(t[0], "live") && m && n >= 3) {
             field_t *f = find_field(m, t[2]);
             if (f) f->live = 1;
+        } else if (!strcmp(t[0], "secret") && m && n >= 3) {
+            field_t *f = find_field(m, t[2]);
+            if (f) f->secret = 1;
         } else if (!strcmp(t[0], "when") && m && n >= 5) {
             field_t *f = find_field(m, t[2]);
             if (f && f->nwhen < MAX_WHEN) { f->when_key[f->nwhen] = t[3]; f->when_values[f->nwhen++] = t[4]; }
-        } else if (n >= 5 && (m || g_nmods < MAX_MODS)) {
-            modset_t *dst = m ? m : &g_mods[g_nmods];
-            add_field(dst, t, n);
-            if (!m && dst->nf) {
+        } else {
+            modset_t *dst = mod_slot(m);
+            if (!dst) continue;
+            if (!strcmp(t[0], "open") && n >= 4) {
+                if (dst->nopen == MAX_OPEN) continue;
+                dst->open_id[dst->nopen] = t[2];
+                dst->open_label[dst->nopen++] = t[3];
+            } else if (n >= 5) add_field(dst, t, n);
+            if (!m && (dst->nf || dst->nopen)) {
                 m = dst; m->id = id; m->name = name;
                 g_nmods++;
             }
         }
     }
     return 0;
+}
+
+static const home_t *home_of(const modset_t *m) {
+    for (int i = 0; i < g_nhome; i++) if (!strcmp(g_home[i].id, m->id)) return &g_home[i];
+    return NULL;
+}
+
+/* Each page's entries among this install's menu; a mod with nothing left to show leaves the list. */
+static void link_apps(void) {
+    int kept = 0;
+    for (int i = 0; i < g_nmods; i++) {
+        modset_t *m = &g_mods[i];
+        m->napp = 0;
+        for (int k = 0; k < m->nopen; k++)
+            for (int a = 0; a < g_napps; a++)
+                if (!strcmp(g_apps[a].id, m->open_id[k])) {
+                    g_apps[a].label = m->open_label[k];
+                    m->app[m->napp++] = a;
+                    break;
+                }
+        const home_t *h = home_of(m);
+        if (!m->napp && !m->nf && !(h && h->page)) continue;
+        if (kept != i) g_mods[kept] = *m;
+        kept++;
+    }
+    g_nmods = kept;
+}
+
+/* The list in name order, whatever order the mods were installed in */
+static void sort_mods(void) {
+    static modset_t t;
+    for (int i = 1; i < g_nmods; i++)
+        for (int j = i; j > 0 && strcasecmp(g_mods[j - 1].name, g_mods[j].name) > 0; j--) {
+            t = g_mods[j];
+            g_mods[j] = g_mods[j - 1];
+            g_mods[j - 1] = t;
+        }
 }
 
 static void load_values(modset_t *m) {
@@ -396,6 +453,7 @@ static int save_mod(modset_t *m, int *reload) {
 }
 
 static void change(field_t *f, int dir) {
+    if (f->kind == TG_ITEM_ROW) return;
     if (f->kind == TG_ITEM_TOGGLE) {
         strcpy(f->value, f->value[0] == '1' ? "0" : "1");
     } else if (f->nopt) {
@@ -437,16 +495,25 @@ static int request_launch(const char *id, int publish, char *path, size_t n) {
     return rc == 0;
 }
 
-enum { TAB_HOME, TAB_APPS, TAB_MODS, TAB_LOGS, TAB_SYSTEM, NTABS };
+enum { TAB_HOME, TAB_MODS, TAB_LOGS, TAB_SYSTEM, NTABS };
 
-typedef struct { tg_ui_item it[MAX_ROWS]; int n, first_line; } frame_t;
+typedef struct { tg_ui_item it[MAX_ROWS]; int n, first_line, pinned; } frame_t;   /* pinned: tg_ui_screen's */
 
 static void add(frame_t *f, tg_ui_item it) {
     if (f->n < MAX_ROWS) f->it[f->n++] = it;
 }
 
+/* A string is set in the web app (the goggles have no keyboard): the page shows it, a password only as
+ * whether it is set. */
+static const char *string_value(const field_t *f) {
+    if (!*f->value) return "not set";
+    if (!f->secret) return f->value;
+    return *f->def && !strcmp(f->value, f->def) ? "the default" : "set";
+}
+
 static const char *field_value(const field_t *f) {
     if (f->kind == TG_ITEM_TOGGLE) return f->value[0] == '1' ? "on" : "off";
+    if (f->kind == TG_ITEM_ROW) return string_value(f);
     return *f->unit ? strf("%s%s%s", f->value, strcmp(f->unit, "%") ? " " : "", f->unit) : f->value;
 }
 
@@ -470,7 +537,7 @@ static const char *change_preview(const modset_t *m) {
 static const char *mod_preview(modset_t *m) {
     const field_t *f[2];
     int n = 0;
-    for (int i = 0; i < m->nf && n < 2; i++) if (shown(m, &m->f[i])) f[n++] = &m->f[i];
+    for (int i = 0; i < m->nf && n < 2; i++) if (m->f[i].kind != TG_ITEM_ROW && shown(m, &m->f[i])) f[n++] = &m->f[i];
     if (n < 2) return n ? strf("%s %s", f[0]->label, field_value(f[0])) : NULL;
     return strf("%s %s  ·  %s %s", f[0]->label, field_value(f[0]), f[1]->label, field_value(f[1]));
 }
@@ -482,12 +549,14 @@ static const char *home_value(const home_t *h) {
     return *detail ? strf("%s  ·  %s", value, detail) : value;
 }
 
+/* A mod's reading shows once: as one of the cards on top, else as a STATUS row */
 static void build_home(frame_t *f) {
-    int cards = 0;
+    int cards = 0, carded[MAX_MODS] = { 0 };
     for (int i = 0; i < g_nhome && cards < TG_HOME_CARDS; i++) {
         const home_t *h = &g_home[i];
         if (!h->card) continue;
         cards++;
+        carded[i] = 1;
         add(f, (tg_ui_item){ .label = h->label, .kind = TG_ITEM_HERO, .icon = home_icon(h),
                                        .value = h->live ? h->st.value : h->idle,
                                        .detail = h->live ? h->st.detail : h->hint,
@@ -496,15 +565,18 @@ static void build_home(frame_t *f) {
                                        .level = h->live ? h->st.level : 0 });
     }
 
-    add(f, (tg_ui_item){ .label = "STATUS", .kind = TG_ITEM_HEADER });
-    for (int i = 0; i < g_nhome && i < TG_HOME_MODS; i++) {
+    int rows = g_nhome - cards, shown = 0;
+    if (rows || !g_nhome) add(f, (tg_ui_item){ .label = "STATUS", .kind = TG_ITEM_HEADER });
+    for (int i = 0; i < g_nhome && shown < TG_HOME_MODS; i++) {
         const home_t *h = &g_home[i];
+        if (carded[i]) continue;
+        shown++;
         add(f, (tg_ui_item){ .label = h->label, .kind = TG_ITEM_LIVE, .icon = home_icon(h),
                                        .level = h->live ? h->st.level : 0, .value = home_value(h),
                                        .dot = h->live ? TONE_DOT[h->st.tone] : TG_UI_DOT_GREY });
     }
-    if (g_nhome > TG_HOME_MODS) {
-        int more = g_nhome - TG_HOME_MODS;
+    if (rows > shown) {
+        int more = rows - shown;
         add(f, (tg_ui_item){ .label = strf("%d more mod%s", more, more == 1 ? "" : "s"), .kind = TG_ITEM_NOTE });
     }
     if (!g_nhome)
@@ -541,26 +613,21 @@ static void build_home(frame_t *f) {
     }
 }
 
-static void build_apps(frame_t *f) {
-    if (!g_napps) add(f, (tg_ui_item){ .label = "No apps", .kind = TG_ITEM_NOTE });
-    for (int i = 0; i < g_napps; i++) {
-        app_t *a = &g_apps[i];
-        if (a->kind == APP_TOGGLE) {
-            int on = a->want >= 0 ? a->want : a->on;
-            add(f, (tg_ui_item){ .label = a->label, .kind = TG_ITEM_TOGGLE, .value = on ? "1" : "0",
-                                 .detail = a->want < 0 ? NULL : a->after ? "After applying" : on ? "Starting…" : "Stopping…",
-                                 .dot = a->want >= 0 ? TG_UI_DOT_AMBER : 0 });
-        } else {
-            add(f, (tg_ui_item){ .label = a->label, .kind = a->kind == APP_ACTION ? TG_ITEM_ACTION : TG_ITEM_SUBMENU });
-        }
-    }
-}
+/* A switch's state, while a press waits for it too: the list row and the switch on the page agree */
+static int app_shows_on(const app_t *a) { return a->want >= 0 ? a->want : a->on; }
 
+/* The list: a row per mod that has a page. Its switch, if it has one, says on or off; entering is the only
+ * way to change anything. */
 static void build_mods(frame_t *f) {
-    if (!g_nmods) add(f, (tg_ui_item){ .label = "No settings", .kind = TG_ITEM_NOTE });
+    if (!g_nmods) add(f, (tg_ui_item){ .label = "No mods", .kind = TG_ITEM_NOTE });
     for (int i = 0; i < g_nmods; i++) {
         modset_t *m = &g_mods[i];
-        add(f, (tg_ui_item){ .label = m->name, .detail = mod_preview(m), .kind = TG_ITEM_SUBMENU });
+        const app_t *sw = NULL;
+        for (int k = 0; k < m->napp && !sw; k++) if (g_apps[m->app[k]].kind == APP_TOGGLE) sw = &g_apps[m->app[k]];
+        const char *detail = mod_preview(m);
+        if (!detail && m->napp && *g_apps[m->app[0]].subtitle) detail = g_apps[m->app[0]].subtitle;
+        add(f, (tg_ui_item){ .label = m->name, .detail = detail, .kind = TG_ITEM_SUBMENU,
+                             .value = sw ? (app_shows_on(sw) ? "On" : "Off") : NULL });
     }
 }
 
@@ -572,29 +639,63 @@ static const struct { int action, icon, danger; const char *label, *question, *c
     { ACT_OFF, TG_ICON_UNINSTALL, 1, "Turn off permanently", "Turn off tinkerglass?", "It stays off after reboots, until you turn it on from the PC.", "Turn off" },
 };
 
-/* The app a page opens, when this install has it in Apps */
-static app_t *page_app(const modset_t *m) {
-    if (!m->open_id) return NULL;
-    for (int i = 0; i < g_napps; i++) if (g_apps[i].kind == APP_APP && !strcmp(g_apps[i].id, m->open_id)) return &g_apps[i];
-    return NULL;
+/* What a page row is, for its keys */
+enum { ROW_INFO, ROW_APP, ROW_FIELD, ROW_BAR };
+typedef struct { int what, i; } page_row;
+static page_row g_rows[MAX_ROWS];
+
+static void page_add(frame_t *f, tg_ui_item it, int what, int i) {
+    if (f->n < MAX_ROWS) g_rows[f->n] = (page_row){ what, i };
+    add(f, it);
 }
 
+/* A mod's page: its menu entries first (its switch, or what starts its app), then its status card (with a
+ * `page` block), the settings it has, those only the web app sets, read-only at the foot, and the Apply bar. */
 static void build_page(frame_t *f, modset_t *m) {
-    int staged = 0;
-    if (page_app(m)) add(f, (tg_ui_item){ .label = m->open_label, .kind = TG_ITEM_SUBMENU });
+    for (int k = 0; k < m->napp; k++) {
+        const app_t *a = &g_apps[m->app[k]];
+        const char *sub = *a->subtitle ? a->subtitle : NULL;
+        if (a->kind == APP_TOGGLE)
+            page_add(f, (tg_ui_item){ .label = a->label, .kind = TG_ITEM_TOGGLE, .value = app_shows_on(a) ? "1" : "0",
+                                      .detail = a->want < 0 ? sub : a->after ? "After applying" : a->want ? "Starting…" : "Stopping…",
+                                      .dot = a->want >= 0 ? TG_UI_DOT_AMBER : 0 }, ROW_APP, m->app[k]);
+        else
+            page_add(f, (tg_ui_item){ .label = a->label, .detail = sub,
+                                      .kind = a->kind == APP_ACTION ? TG_ITEM_ACTION : TG_ITEM_SUBMENU }, ROW_APP, m->app[k]);
+    }
+    const home_t *h = home_of(m);
+    if (h && h->page)
+        page_add(f, (tg_ui_item){ .label = "Status", .kind = TG_ITEM_HERO, .icon = home_icon(h),
+                                  .value = h->live ? h->st.value : h->page_idle, .detail = h->live ? h->st.detail : h->page_hint,
+                                  .dot = TONE_DOT[h->live ? h->st.tone : TG_TONE_GREY],
+                                  .tag = h->live && *h->st.tag ? h->st.tag : NULL, .level = h->live ? h->st.level : 0 },
+                 ROW_INFO, 0);
+    int staged = 0, strings = 0;
     for (int i = 0; i < m->nf; i++) {
         const field_t *fd = &m->f[i];
+        if (fd->kind == TG_ITEM_ROW) { strings += shown(m, fd); continue; }
         staged |= !fd->live;
         if (!shown(m, fd)) continue;
-        add(f, (tg_ui_item){ .label = fd->label, .kind = fd->kind,
-                             .tag = strcmp(fd->value, fd->orig) ? "edited" : fd->live ? "live" : NULL,
-                             .value = fd->kind == TG_ITEM_SLIDER ? field_value(fd) : fd->value,
-                             .pos = fd->kind == TG_ITEM_SLIDER ? integer(fd->value) : 0, .min = fd->min, .max = fd->max });
+        page_add(f, (tg_ui_item){ .label = fd->label, .kind = fd->kind,
+                                  .tag = strcmp(fd->value, fd->orig) ? "edited" : fd->live ? "live" : NULL,
+                                  .value = fd->kind == TG_ITEM_SLIDER ? field_value(fd) : fd->value,
+                                  .pos = fd->kind == TG_ITEM_SLIDER ? integer(fd->value) : 0, .min = fd->min, .max = fd->max },
+                 ROW_FIELD, i);
+    }
+    if (strings) {   /* held at the pane's foot, above the bar */
+        page_add(f, (tg_ui_item){ .label = "SET IN THE WEB APP", .kind = TG_ITEM_HEADER }, ROW_INFO, 0);
+        f->pinned = strings + 1;
+    }
+    for (int i = 0; i < m->nf; i++) {
+        const field_t *fd = &m->f[i];
+        if (fd->kind == TG_ITEM_ROW && shown(m, fd))
+            page_add(f, (tg_ui_item){ .label = fd->label, .kind = TG_ITEM_ROW, .value = string_value(fd),
+                                      .icon = TG_ICON_SETTINGS, .dot = *fd->value ? TG_UI_DOT_GREY : TG_UI_DOT_AMBER }, ROW_INFO, 0);
     }
     if (staged) {
         int n = mod_changes(m);
-        add(f, (tg_ui_item){ .label = n ? "Apply changes" : "No unsaved changes", .value = n ? strf("%d", n) : NULL,
-                             .detail = change_preview(m), .kind = TG_ITEM_BAR });
+        page_add(f, (tg_ui_item){ .label = n ? "Apply changes" : "No unsaved changes", .value = n ? strf("%d", n) : NULL,
+                                  .detail = change_preview(m), .kind = TG_ITEM_BAR }, ROW_BAR, 0);
     }
 }
 
@@ -744,8 +845,7 @@ static void build_logs(frame_t *f) {
 
 static void build_tabs(tg_ui_tab *tabs) {
     tabs[TAB_HOME] = (tg_ui_tab){ .label = "Home", .icon = TG_ICON_HOME };
-    tabs[TAB_APPS] = (tg_ui_tab){ .label = "Apps", .icon = TG_ICON_APPS, .value = g_napps ? strf("%d", g_napps) : NULL };
-    tabs[TAB_MODS] = (tg_ui_tab){ .label = "Settings", .icon = TG_ICON_SETTINGS, .value = g_nmods ? strf("%d", g_nmods) : NULL };
+    tabs[TAB_MODS] = (tg_ui_tab){ .label = "Mods", .icon = TG_ICON_APPS, .value = g_nmods ? strf("%d", g_nmods) : NULL };
     tabs[TAB_LOGS] = (tg_ui_tab){ .label = "Logs", .icon = TG_ICON_LOGS, .dot = g_error_total ? TG_UI_DOT_RED : 0,
                                   .value = g_error_total ? strf("%d", g_error_total) : NULL };
     tabs[TAB_SYSTEM] = (tg_ui_tab){ .label = "System", .icon = TG_ICON_SYSTEM };
@@ -755,6 +855,7 @@ static void build_tabs(tg_ui_tab *tabs) {
 
 typedef struct {
     int tab, content, sel[NTABS], page, field, pill;   /* pill: the Logs filter the lines' Up returns to */
+    int follow;                                        /* a page's field the focus stays on as rows come and go, or -1 */
     line_id anchor[NTABS];
     int reload, ready, action, failed, nafter;   /* ready: the reload and its apps are prepared */
     const char *note;
@@ -764,7 +865,7 @@ typedef struct {
     char after_req[TG_REQUEST_PATH];       /* their request to tgd, prepared */
 } console_t;
 
-/* Apps. A toggle or an action starts at once; an app closes the console and starts once the popup
+/* A page's menu entries. A toggle or an action starts at once; an app closes the console and starts once the popup
  * is gone (it opens its own). With a reload pending at closing, which stops what this UI started,
  * each of them goes to the next UI instead (tgd hands them over once it runs). Switching a toggle
  * off is not deferred: handed on, its program would switch it on again, and the reload does not
@@ -796,9 +897,10 @@ static void remember_load(console_t *c) {
     char p[TGC_PATH_MAX], b[128];
     tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_SETTINGS_REMEMBER);
     if (tgc_read(p, b, sizeof b) <= 0) return;
-    int tab, sel[NTABS];
-    if (sscanf(b, "%d %*d %d %d %d %d %d", &tab, &sel[0], &sel[1], &sel[2], &sel[3], &sel[4]) != NTABS + 1 ||
-        tab < 0 || tab >= NTABS) return;
+    /* the second number is the layout: 1 is Home, Mods, Logs, System (0 had Apps and Settings) */
+    int tab, layout, sel[NTABS];
+    if (sscanf(b, "%d %d %d %d %d %d", &tab, &layout, &sel[0], &sel[1], &sel[2], &sel[3]) != NTABS + 2 ||
+        layout != 1 || tab < 0 || tab >= NTABS) return;
     c->tab = tab;
     memcpy(c->sel, sel, sizeof sel);
 }
@@ -806,7 +908,7 @@ static void remember_load(console_t *c) {
 static void remember_save(const console_t *c) {
     char p[TGC_PATH_MAX], b[128];
     tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_SETTINGS_REMEMBER);
-    snprintf(b, sizeof b, "%d 0 %d %d %d %d %d\n", c->tab, c->sel[0], c->sel[1], c->sel[2], c->sel[3], c->sel[4]);
+    snprintf(b, sizeof b, "%d 1 %d %d %d %d\n", c->tab, c->sel[0], c->sel[1], c->sel[2], c->sel[3]);
     tgc_write_str(p, b);
 }
 
@@ -902,13 +1004,13 @@ static uint64_t screen_hash(const tg_ui_screen *s) {
         long long v[] = { it->kind, it->pos, it->min, it->max, it->icon, it->level, it->dot, it->danger };
         hash_bytes(&h, v, sizeof v);
     }
-    hash_int(&h, s->n); hash_int(&h, s->sel); hash_str(&h, s->hint);
+    hash_int(&h, s->n); hash_int(&h, s->sel); hash_int(&h, s->pinned); hash_str(&h, s->hint);
     return h ? h : 1;
 }
 
 static void render(tg_ui *ui, console_t *c, frame_t *f) {
     g_strn = 0;
-    f->n = f->first_line = 0;
+    f->n = f->first_line = f->pinned = 0;
     tg_ui_tab tabs[NTABS];
     build_tabs(tabs);
     tg_ui_line footer[TG_HOME_FOOTER];
@@ -923,14 +1025,16 @@ static void render(tg_ui *ui, console_t *c, frame_t *f) {
     if (c->page >= 0) {
         modset_t *m = &g_mods[c->page];
         build_page(f, m);
+        for (int i = 0; i < f->n && c->follow >= 0; i++)
+            if (g_rows[i].what == ROW_FIELD && g_rows[i].i == c->follow) c->field = i;
+        c->follow = -1;
         head.title = m->name;
-        hint = mod_changes(m) ? "BACK  apply & leave" : "BACK  settings";
+        hint = mod_changes(m) ? "BACK  apply & leave" : "BACK  mods";
     } else switch (c->tab) {
     case TAB_HOME:
         build_home(f);
         head.status = *c->uptime && *c->storage ? strf("%s  ·  %s", c->uptime, c->storage) : *c->uptime ? c->uptime : c->storage;
         break;
-    case TAB_APPS: build_apps(f); break;
     case TAB_MODS: build_mods(f); break;
     case TAB_LOGS: build_logs(f); break;
     case TAB_SYSTEM:
@@ -942,7 +1046,7 @@ static void render(tg_ui *ui, console_t *c, frame_t *f) {
     }
     restore_selection(c, f);
     tg_ui_screen sc = { .tabs = tabs, .ntabs = NTABS, .tab = c->tab, .focus = c->content, .dim_rail = c->page >= 0,
-                        .head = head, .live = footer, .nlive = nfooter, .items = f->it, .n = f->n, .sel = *selection(c), .hint = hint };
+                        .head = head, .live = footer, .nlive = nfooter, .items = f->it, .n = f->n, .sel = *selection(c), .pinned = f->pinned, .hint = hint };
     /* a log or status change often shows nowhere (an info line on Home): a full redraw costs ~0.1 s of CPU */
     uint64_t h = screen_hash(&sc);
     if (h == g_drawn) return;
@@ -961,11 +1065,7 @@ static int apply_page(console_t *c, modset_t *m) {
     return 0;
 }
 
-/* row: among the shown fields; first: the page's open row above them */
-static int page_field_key(tg_ui *ui, console_t *c, modset_t *m, int row, int first, int key) {
-    int i, r = 0;
-    for (i = 0; i < m->nf; i++) if (shown(m, &m->f[i]) && r++ == row) break;
-    if (i == m->nf) return 0;
+static int page_field_key(tg_ui *ui, console_t *c, modset_t *m, int i, int key) {
     field_t *fd = &m->f[i];
     int picker = key == TG_UI_OK && fd->kind == TG_ITEM_PICKER;
     if (picker) {
@@ -976,23 +1076,25 @@ static int page_field_key(tg_ui *ui, console_t *c, modset_t *m, int row, int fir
         snprintf(fd->value, sizeof fd->value, "%s", fd->opt[to]);
     } else if (key == TG_UI_LEFT || key == TG_UI_RIGHT || key == TG_UI_OK) change(fd, key == TG_UI_LEFT ? -1 : 1);
     if (fd->live && save_live(m, fd) < 0) { c->note = "Not saved"; c->failed = 1; }
-    c->field = first + field_row(m, i);   /* rows above it may have come or gone */
+    c->follow = i;   /* rows above it may come or go */
     return 0;
 }
 
 static int page_key(tg_ui *ui, console_t *c, int key) {
     modset_t *m = &g_mods[c->page];
-    app_t *open = page_app(m);
-    const int first = open != NULL;
-    if (key == TG_UI_BACK || (key == TG_UI_OK && c->field == first + field_row(m, m->nf))) {
+    page_row r = c->field >= 0 && c->field < MAX_ROWS ? g_rows[c->field] : (page_row){ ROW_INFO, 0 };
+    if (key == TG_UI_BACK || (key == TG_UI_OK && r.what == ROW_BAR)) {
         if (apply_page(c, m) < 0) return 0;
         if (key == TG_UI_BACK) c->page = -1;
         return 0;
     }
-    if (!open || c->field != 0) return page_field_key(ui, c, m, c->field - first, first, key);
-    if (key != TG_UI_OK && key != TG_UI_RIGHT) return 0;
+    if (r.what == ROW_FIELD) return page_field_key(ui, c, m, r.i, key);
+    if (r.what != ROW_APP) return 0;
+    app_t *a = &g_apps[r.i];
+    /* a switch takes Left and Right as a setting's switch does; an app or an action starts on OK or Right */
+    if (key != TG_UI_OK && key != TG_UI_RIGHT && !(key == TG_UI_LEFT && a->kind == APP_TOGGLE)) return 0;
     if (apply_page(c, m) < 0) return 0;
-    return app_key(c, open, TG_UI_OK);
+    return app_key(c, a, TG_UI_OK);
 }
 
 static int logs_key(tg_ui *ui, int row) {
@@ -1096,7 +1198,13 @@ static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
     if (*sel < 0 || (key != TG_UI_OK && key != TG_UI_RIGHT)) return 0;
     if (c->tab == TAB_LOGS && key != TG_UI_OK) return 0;
     if (c->tab == TAB_LOGS) return *sel < log_pills() ? logs_key(ui, *sel) : log_detail(ui, f, *sel);
-    if (c->tab == TAB_APPS) return app_key(c, &g_apps[*sel], key);
+    if (c->tab == TAB_MODS) {
+        c->page = *sel;
+        c->field = 0;
+        c->follow = -1;
+        load_values(&g_mods[*sel]);
+        return 0;
+    }
     if (key != TG_UI_OK) return 0;
     switch (c->tab) {
     case TAB_HOME: {
@@ -1106,11 +1214,6 @@ static int handle_key(tg_ui *ui, console_t *c, const frame_t *f, int key) {
         c->anchor[TAB_LOGS] = g_jump = l->id;
         break;
     }
-    case TAB_MODS:
-        c->page = *sel;
-        c->field = 0;
-        load_values(&g_mods[*sel]);
-        break;
     case TAB_SYSTEM: return system_key(ui, c, *sel);
     }
     return 0;
@@ -1160,12 +1263,14 @@ int main(int argc, char **argv) {
     if (load_schema() < 0) tgc_log('W', "settings", "no settings file in the installed version");
     for (int i = 0; i < g_nmods; i++) load_values(&g_mods[i]);
     load_apps();
+    link_apps();
+    sort_mods();
     sort_home();
     tg_ui *ui = tg_ui_open_popup("settings");
     if (!ui) return 1;
+    console_t c = { .page = -1, .follow = -1, .action = ACT_NONE };
     tg_ui_key_sounds(ui);
     if (argc == 2 && !strcmp(argv[1], "--console-key")) tg_ui_key_sound(ui, TG_UI_OK);
-    console_t c = { .page = -1, .action = ACT_NONE };
     remember_load(&c);
     frame_t frame;
     int draw = 1;

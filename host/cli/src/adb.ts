@@ -1,11 +1,12 @@
 // Device over the system `adb` binary (platform-tools). Works next to a
 // running adb server and `adb shell` in another terminal.
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FirmwareInfo } from "../../core/src/contract.ts";
 import { parseRc, shq, sleep, wrapRc, type Device, type ShellResult } from "../../core/src/device.ts";
+import type { Pipe } from "../../core/src/link.ts";
 import { connected, stayedEnforcing } from "../../core/src/selinux.ts";
 
 const ADB = process.env.ADB ?? "adb";
@@ -18,6 +19,38 @@ function adb(args: string[], opts: { input?: Uint8Array; binary?: boolean; timeo
     });
     if (opts.input) p.stdin?.end(Buffer.from(opts.input));
   });
+}
+
+/** A control protocol pipe over a child's stdin and stdout, bytes as they are. Fails (with the
+ *  end of its stderr) once the child is gone; closing it closes stdin, which ends the server. */
+export function processPipe(p: ChildProcessWithoutNullStreams, what: string): Pipe {
+  const chunks: Uint8Array[] = [];
+  let ended: Error | null = null, wake: (() => void) | null = null, err = "";
+  const end = (why: string) => { ended ??= new Error(why); wake?.(); };
+  p.stdout.on("data", (c: Buffer) => { chunks.push(new Uint8Array(c)); wake?.(); });
+  p.stderr.on("data", (c: Buffer) => { err = (err + c.toString()).slice(-400); });
+  // "close" comes after the last stdout data: what the child said before it ended is read first
+  p.on("close", (code, sig) => end(`${what} ended (${sig ?? `exit ${code}`})${err.trim() ? `: ${err.trim()}` : ""}`));
+  p.on("error", (e) => end(`${what}: ${e.message}`));
+  p.stdin.on("error", () => {});   // EPIPE once the child is gone: recv says why
+  return {
+    send: (d) => new Promise<void>((ok, fail) => {
+      if (ended) { fail(ended); return; }
+      p.stdin.write(d, (e) => (e ? fail(ended ?? e) : ok()));
+    }),
+    async recv() {
+      while (!chunks.length) {
+        if (ended) throw ended;
+        await new Promise<void>((ok) => { wake = ok; });
+        wake = null;
+      }
+      return chunks.shift()!;
+    },
+    async close() {
+      p.stdin.end();
+      if (p.exitCode === null && p.signalCode === null) setTimeout(() => p.kill(), 1000).unref();
+    },
+  };
 }
 
 export function adbAvailable(): boolean {
@@ -73,6 +106,12 @@ export class AdbDevice implements Device {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+
+  /** `adb shell -T`: the shell protocol without a terminal, so stdin and stdout carry bytes as they
+   *  are (no CR/LF translation) and closing stdin reaches the program. */
+  async exec(cmd: string): Promise<Pipe> {
+    return processPipe(spawn(ADB, [...this.sel, "shell", "-T", cmd], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true }), "the goggles' server");
   }
 
   async reconnect(): Promise<void> {

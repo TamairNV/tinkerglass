@@ -22,6 +22,11 @@
 char *tgc_path(char *out, size_t n, const char *abs);
 /* tgc_path of "<dir>/<name>" */
 char *tgc_join(char *out, size_t n, const char *dir, const char *name);
+/* From now on tgc_path maps the data tree (paths.data_root) to the one versions up to 0.3.0 kept
+ * (paths.legacy_data_root), if that is the tree there: it has a state folder and data_root has none
+ * (a commit moves it over). For the host's server reading an older install (`tinkerglass_link
+ * --stdio`); checked again at each call. 1 when mapped. */
+int tgc_legacy_data(void);
 
 /* The temp folder (paths.tmp): the one place the ADB shell may write and execute under enforcing
  * SELinux. Every user gets its path here. The first of our processes that asks after a boot empties

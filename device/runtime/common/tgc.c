@@ -14,7 +14,15 @@
 
 /* ---- paths ---------------------------------------------------------------- */
 
+static volatile int g_legacy_data;   /* tgc_legacy_data: the data tree is the one of 0.3.0 and older */
+
 char *tgc_path(char *out, size_t n, const char *abs) {
+    char mapped[TGC_PATH_MAX];
+    size_t l = sizeof TG_PATH_DATA_ROOT - 1;
+    if (g_legacy_data && !strncmp(abs, TG_PATH_DATA_ROOT, l) && (abs[l] == '/' || !abs[l])) {
+        snprintf(mapped, sizeof mapped, "%s%s", TG_PATH_LEGACY_DATA_ROOT, abs + l);
+        abs = mapped;
+    }
 #ifdef TG_HOST
     const char *root = getenv("TG_ROOT");
     if (root && *root && abs[0] == '/' && strncmp(abs, root, strlen(root)) != 0) {
@@ -24,6 +32,15 @@ char *tgc_path(char *out, size_t n, const char *abs) {
 #endif
     snprintf(out, n, "%s", abs);
     return out;
+}
+
+int tgc_legacy_data(void) {
+    char state[TGC_PATH_MAX], old[TGC_PATH_MAX];
+    g_legacy_data = 0;
+    tgc_path(state, sizeof state, TG_PATH_STATE);
+    tgc_join(old, sizeof old, TG_PATH_LEGACY_DATA_ROOT, "state");
+    g_legacy_data = !tgc_is_dir(state) && tgc_is_dir(old);
+    return g_legacy_data;
 }
 
 char *tgc_join(char *out, size_t n, const char *dir, const char *name) {

@@ -133,14 +133,14 @@ const char *tgd_session_mode(int mode) {
          : mode == tinkerglass_control_v1_SessionMode_SESSION_MODE_START ? "start" : "";
 }
 
-/* run/session (TGC_SESSION_FMT); 0 when there is none or it does not parse */
+/* run/session (TGC_SESSION_FMT; up to 0.3.0 without dir); 0 when there is none or it does not parse */
 static int read_session(tinkerglass_control_v1_SessionInfo *si) {
     char line[256], mode[16];
     int tgd, ui, healthy;
     long long started;
     read_trim(TG_PATH_RUN, TG_FILE_SESSION, line, sizeof line);
     if (sscanf(line, "mode=%15s tgd=%d ui=%d started=%lld healthy=%d dir=%63s", mode, &tgd, &ui, &started, &healthy,
-               si->dir) != 6)
+               si->dir) < 5)
         return 0;
     si->mode = !strcmp(mode, "boot")    ? tinkerglass_control_v1_SessionMode_SESSION_MODE_BOOT
              : !strcmp(mode, "start") ? tinkerglass_control_v1_SessionMode_SESSION_MODE_START
@@ -174,7 +174,9 @@ void tgd_status_fill(tgd_status *st) {
 
     static idx_t x;                 /* large: not on the stack */
     char err[200];
-    st->installed = tgd_load_current(&x, err, sizeof err) == 0;
+    /* any version's index: the host's server reads older installs too (an SDK check is the start's) */
+    PJ(p, TG_PATH_CURRENT, TG_FILE_INDEX);
+    st->installed = idx_read(&x, p, err, sizeof err) == 0;
     tgd_current_dir(cur, sizeof cur);
     if (st->installed) {
         if (tgd_tree_check(&x, st->tree, sizeof st->tree) == 0) st->tree[0] = 0;

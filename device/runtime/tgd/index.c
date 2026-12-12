@@ -39,6 +39,16 @@ static int is_hex(const char *s, size_t len) {
 #define FAIL(...) do { snprintf(err, (size_t)errlen, __VA_ARGS__); goto bad; } while (0)
 
 int idx_load(idx_t *x, const char *path, char *err, int errlen) {
+    if (idx_read(x, path, err, errlen) < 0) return -1;
+    if (strcmp(x->sdk, TG_SDK_VERSION) != 0) {
+        snprintf(err, (size_t)errlen, "index SDK %s, runtime SDK %s", x->sdk, TG_SDK_VERSION);
+        idx_free(x);
+        return -1;
+    }
+    return 0;
+}
+
+int idx_read(idx_t *x, const char *path, char *err, int errlen) {
     memset(x, 0, sizeof *x);
     x->files = calloc(IDX_MAX_FILES, sizeof(idx_file));
     if (!x->files) { snprintf(err, (size_t)errlen, "out of memory"); return -1; }
@@ -120,7 +130,6 @@ int idx_load(idx_t *x, const char *path, char *err, int errlen) {
     if (!have_header) FAIL("empty index");
     if (!x->version[0] || !x->id[0]) FAIL("missing version or id");
     if (!x->sdk[0]) FAIL("missing SDK version");
-    if (strcmp(x->sdk, TG_SDK_VERSION) != 0) FAIL("index SDK %s, runtime SDK %s", x->sdk, TG_SDK_VERSION);
     if (x->npreload < 1 || strcmp(x->preload[0], TG_FILE_LOADER)) FAIL("first preload must be the loader");
     for (int i = 0; i < x->npreload; i++)
         if (!idx_find(x, x->preload[i])) FAIL("preload %s not in files", x->preload[i]);

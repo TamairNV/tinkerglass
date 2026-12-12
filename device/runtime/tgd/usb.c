@@ -164,7 +164,7 @@ static int cmd_usb_enter(void) {
     tgc_log('I', "usb", "switching in 3000 ms (init service)");
     tgc_sleep_ms(3000);
     enter();
-    printf("{\"ok\":true,\"active\":%s}\n", usb_mode_active() ? "true" : "false");
+    printf("%s\n", usb_mode_active() ? "in the tinkerglass USB mode" : "not in the tinkerglass USB mode (see the log)");
     return 0;
 }
 
@@ -173,7 +173,7 @@ static int cmd_usb_enter(void) {
 static int cmd_usb_switch(void) {
     if (!usb_mode_enabled()) return tgd_fail("the USB mode is off (tgd usb on)");
     if (usb_mode_active()) {
-        printf("{\"ok\":true,\"switching\":false,\"active\":true}\n");
+        printf("already in the tinkerglass USB mode\n");
         return 0;
     }
     tgc_log('I', "usb", "USB mode requested by the host");
@@ -185,7 +185,7 @@ static int cmd_usb_switch(void) {
         plat_service_state(SWITCH_SERVICE, st, sizeof st);
     }
     if (!st[0]) return tgd_fail("init has no " SWITCH_SERVICE " service: an older boot.rc is loaded; restart the goggles once");
-    printf("{\"ok\":true,\"switching\":true,\"active\":false}\n");
+    printf("switching to the tinkerglass USB mode in about 3 s: ADB drops for a few seconds\n");
     return 0;
 }
 
@@ -206,7 +206,7 @@ int cmd_usb(const char *arg) {
     }
     char cfg[PROP_MAX] = "";
     plat_prop_get("sys.usb.config", cfg, sizeof cfg);
-    printf("{\"ok\":true,\"enabled\":%s,\"active\":%s,\"config\":\"%s\"}\n",
-           usb_mode_enabled() ? "true" : "false", usb_mode_active() ? "true" : "false", cfg);
+    printf("USB mode %s at boot start, %s now (sys.usb.config %s)\n", usb_mode_enabled() ? "on" : "off",
+           usb_mode_active() ? "active" : "not active", cfg);
     return 0;
 }

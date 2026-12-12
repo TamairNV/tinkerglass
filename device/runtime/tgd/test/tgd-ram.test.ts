@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FAKE_HUB, FAKE_LINK } from "./hostbuild.ts";
-import { makeRoot, withEnv, type Root, stage, tgd, read, ctl, vendorRo, sleep, until, session, exited, remounts, describe, test } from "./tgd.fixture.ts";
+import { makeRoot, withEnv, type Root, stage, tgd, healthyNow, read, ctl, vendorRo, sleep, until, session, exited, remounts, describe, test } from "./tgd.fixture.ts";
 
 const tmpfs = (r: Root) => existsSync(join(r.dir, "mounts/vendor/tinkerglass.tmpfs"));
 
@@ -252,7 +252,7 @@ describe("hub", () => {
     const r = makeRoot();
     tgd(r, "commit", stage(r));
     const c = session(r, "start");
-    await until(() => (tgd(r, "status") as unknown as { session: { info: string | null } }).session.info?.includes("healthy=1") ?? false);
+    await until(() => healthyNow(r));
     tgd(r, "stop");
     await exited(c);
     assert.doesNotMatch(tgLog(r), /hub/);

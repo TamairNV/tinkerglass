@@ -463,7 +463,7 @@ static int daemonize(void) {
         close(fds[1]);
         ssize_t r = read(fds[0], &c, 1);   /* wait until the child left our session */
         (void)r;
-        printf("{\"ok\":true,\"detached\":true,\"pid\":%d}\n", (int)pid);
+        printf("started (pid %d)\n", (int)pid);
         fflush(stdout);
         _exit(0);
     }
@@ -661,7 +661,7 @@ int cmd_session(int boot, int detach) {
         return boot ? 0 : tgd_fail("cannot resolve current version");
     }
     /* every boot gate has passed: permissive from here, or no session */
-    if (boot && selinux_boot_permissive() < 0) {
+    if (boot && selinux_permissive("tgd", "boot") < 0) {
         /* counts as a failed start: a switch that cannot succeed fails on every boot, and the
          * ladder pauses boot start after that like after any other failed start */
         tgc_log('W', "tgd", "boot: SELinux switch failed, stock UI");
@@ -673,7 +673,7 @@ int cmd_session(int boot, int detach) {
 
     if (!detach && !boot) {
         /* foreground start from a shell: report before blocking */
-        printf("{\"ok\":true,\"started\":true}\n");
+        printf("started\n");
         fflush(stdout);
     }
 

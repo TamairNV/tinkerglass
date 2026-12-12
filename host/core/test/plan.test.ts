@@ -171,7 +171,8 @@ test("tgd accepts the index the planner writes (TS ↔ C contract)", async () =>
   writeFileSync(join(stage, "index"), p.index);
   mkdirSync(join(root, "vendor/etc"), { recursive: true });   // stock, like on the goggles
   const r = spawnSync(TGD, ["commit", "/data/tinkerglass/stage"], { env: { ...process.env, TG_ROOT: root }, encoding: "utf8" });
-  assert.match(r.stdout, /"ok":true/, r.stdout + r.stderr);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^installed v/);
   assert.equal(readlinkSync(join(root, "vendor/tinkerglass/current")), p.dir);
 });
 

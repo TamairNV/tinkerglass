@@ -80,8 +80,15 @@ void cores_finish(tgd_cores *s);  /* wait, kill what is left, run the IMU stoppe
 int cores_is_core(const char *base);  /* a core process' binary name (not an app of the menu) */
 
 int cmd_session(int boot, int detach);
-/* selinux.c: 0 when the kernel is permissive now, -1 (logged) otherwise */
-int selinux_boot_permissive(void);
+/* selinux.c: clear the kernel's enforce flag (`tgd boot`, the host's server over ADB); `who` names
+ * the caller in the log (component and prefix). 0 when the write was done, -1 (logged) when no known address matched. */
+int selinux_permissive(const char *comp, const char *who);
+/* 1 enforcing, 0 permissive, -1 unknown (selinux.c) */
+int selinux_enforcing(void);
+/* legacy.c: natartos, the tool tinkerglass replaces */
+typedef struct tgd_legacy { int present, running, leftovers; char version[64]; } tgd_legacy;
+void tgd_legacy_detect(tgd_legacy *l);
+int cmd_natartos(int remove);
 int cmd_commit(const char *stage, int ram);
 int cmd_finalize(const char *expect, const char *id, int arm);
 /* arm/disarm boot start; -1 with err */

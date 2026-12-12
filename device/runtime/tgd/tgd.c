@@ -4,7 +4,7 @@
  *   tgd boot                  init service at power-on: no-op unless armed
  *   tgd start [--detach]      start a session now (init service or ADB shell)
  *   tgd stop                  stop the session, stock UI back
- *   tgd status                JSON
+ *   tgd status                what is installed and running, one "name: value" line each
  *   tgd log [-n N]            the ring log
  *   tgd commit <stage> [--ram]  install the staged version (atomic swap); --ram:
  *                             into a tmpfs over /vendor/tinkerglass (until reboot)
@@ -18,8 +18,17 @@
  *   tgd config set <mod> k=v… change some (checked against the schema, merged, atomic); says
  *                             whether a changed one needs a UI reload
  *   tgd journal <text>        add a line to the log (host actions)
+ *   tgd usb [on|off|switch]   the tinkerglass USB mode
+ *   tgd natartos [remove]     natartos, the tool tinkerglass replaces: found? / remove it
  *
- * Every command prints one JSON object on stdout. SPDX-License-Identifier: AGPL-3.0-or-later
+ * For people at a bare `adb shell` (recovery: `tgd stop`, `tgd safe on`, `tgd rollback`, `tgd
+ * uninstall`) and for the control protocol's server, which runs the same commands: each prints one
+ * line on stdout (`status`, `log` and `config` print their text), and the long ones (commit,
+ * settle, revert, rollback, uninstall, natartos) their log lines on stderr while they run. Exit
+ * code: 0 done, 1 failed (the line says why), 2 usage, 3 partly done (commit: the new version is
+ * current, a later step failed; rollback/revert: swapped, but not cleanly). What a host needs back
+ * is in state files: commit's install receipt (state/install_id), `current`, the session file.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include <dirent.h>
 #include <errno.h>
@@ -39,78 +48,61 @@
 #include "boot.h"
 #include "tinkerglass-control.pb.h"
 
-static void j_str(const char *k, const char *v) { printf(",\"%s\":", k); tgc_json_str(stdout, v); }
-static void j_opt(const char *k, const char *v) { j_str(k, v[0] ? v : NULL); }   /* "" is null */
-static void j_bool(const char *k, int v) { printf(",\"%s\":%s", k, v ? "true" : "false"); }
-static void j_tri(const char *k, int has, int v) { printf(",\"%s\":%s", k, !has ? "null" : v ? "true" : "false"); }
+/* `tgd status` for people: one "name: value" line per field of TgdStatus (yes/no, "-" for none). */
+static const char *yesno(int v) { return v ? "yes" : "no"; }
+static const char *dash(const char *v) { return v[0] ? v : "-"; }
 
-static void status_json(const tinkerglass_control_v1_TgdStatus *st) {
-    printf("{\"ok\":true");
-    j_str("tgd", st->tgd);
-    j_bool("installed", st->installed);
-    if (st->installed) {
-        j_str("version", st->version);
-        j_str("dir", st->dir);
-        printf(",\"mods\":[");
-        for (pb_size_t i = 0; i < st->mods_count; i++) {
-            printf("%s{\"id\":", i ? "," : "");
-            tgc_json_str(stdout, st->mods[i].id);
-            j_str("version", st->mods[i].version);
-            j_str("kind", st->mods[i].kind == tinkerglass_control_v1_ModKind_MOD_KIND_CORE ? "core" : "mod");
-            printf("}");
-        }
-        printf("]");
-    } else if (st->index_error[0]) {
-        j_str("index_error", st->index_error);
-    }
-    j_opt("tree", st->tree);
-    j_bool("ram", st->ram);
-    printf(",\"other_versions\":[");
-    for (pb_size_t i = 0; i < st->other_versions_count; i++) {
-        if (i) putchar(',');
-        tgc_json_str(stdout, st->other_versions[i]);
-    }
-    printf("]");
-    j_bool("boot_start_installed", st->boot_start_installed);
-    j_bool("boot_trigger", st->boot_trigger);
-    j_bool("armed", st->armed);
-    j_bool("disabled", st->disabled);
-    printf(",\"attempts\":%u,\"attempts_max\":%u", (unsigned)st->attempts, (unsigned)st->attempts_max);
-    printf(",\"usb\":{\"enabled\":%s,\"active\":%s}", st->usb.enabled ? "true" : "false", st->usb.active ? "true" : "false");
-    printf(",\"build\":{\"current\":");
-    tgc_json_str(stdout, st->build.current);
-    j_opt("installed", st->build.installed);
-    printf("}");
-    j_opt("last_boot", st->last_boot);
-    j_opt("last_crash", st->last_crash);
+static void status_text(const tinkerglass_control_v1_TgdStatus *st) {
+    printf("tgd: %s\n", st->tgd);
+    printf("installed: %s\n", yesno(st->installed));
+    printf("version: %s\n", dash(st->version));
+    printf("dir: %s\n", dash(st->dir));
+    if (st->index_error[0]) printf("index_error: %s\n", st->index_error);
+    printf("mods:");
+    for (pb_size_t i = 0; i < st->mods_count; i++)
+        printf("%s %s %s%s", i ? "," : "", st->mods[i].id, st->mods[i].version,
+               st->mods[i].kind == tinkerglass_control_v1_ModKind_MOD_KIND_CORE ? " (core)" : "");
+    printf("%s\n", st->mods_count ? "" : " -");
+    printf("other_versions:");
+    for (pb_size_t i = 0; i < st->other_versions_count; i++) printf(" %s", st->other_versions[i]);
+    printf("%s\n", st->other_versions_count ? "" : " -");
+    printf("tree: %s\n", dash(st->tree));
+    printf("ram: %s\n", yesno(st->ram));
+    printf("boot_start_installed: %s\n", yesno(st->boot_start_installed));
+    printf("boot_trigger: %s\n", yesno(st->boot_trigger));
+    printf("armed: %s\n", yesno(st->armed));
+    printf("disabled: %s\n", yesno(st->disabled));
+    printf("attempts: %u of %u\n", (unsigned)st->attempts, (unsigned)st->attempts_max);
+    printf("usb: %s at boot start, %s now\n", st->usb.enabled ? "on" : "off", st->usb.active ? "active" : "not active");
+    printf("build: %s\n", dash(st->build.current));
+    printf("build_installed: %s\n", dash(st->build.installed));
+    printf("last_boot: %s\n", dash(st->last_boot));
+    printf("last_crash: %s\n", dash(st->last_crash));
     if (st->has_battery)
-        printf(",\"battery\":{\"soc\":%u,\"charging\":%s,\"temp_c10\":%d}", (unsigned)st->battery.soc,
-               st->battery.charging ? "true" : "false", (int)st->battery.temp_c10);
+        printf("battery: %u%%%s, %s%d.%d C\n", (unsigned)st->battery.soc, st->battery.charging ? " charging" : "",
+               st->battery.temp_c10 < 0 ? "-" : "", abs((int)st->battery.temp_c10) / 10, abs((int)st->battery.temp_c10) % 10);
     else
-        printf(",\"battery\":null");
-    printf(",\"session\":{\"running\":%s", st->session.running ? "true" : "false");
-    char line[256] = "";
+        printf("battery: -\n");
     const tinkerglass_control_v1_SessionInfo *si = &st->session.info;
-    if (st->session.has_info)
-        snprintf(line, sizeof line, TGC_SESSION_FMT, tgd_session_mode(si->mode), (int)si->tgd_pid, (int)si->ui_pid,
-                 (long long)si->started_ms, si->healthy, si->dir);
-    j_opt("info", line);
+    if (!st->session.running) printf("session: -\n");
+    else if (!st->session.has_info) printf("session: running\n");
+    else
+        printf("session: %s, tgd %d (%s), ui %d, %s, dir %s\n", tgd_session_mode(si->mode), (int)si->tgd_pid,
+               dash(si->tgd_version), (int)si->ui_pid, si->healthy ? "healthy" : "not yet healthy", dash(si->dir));
     const tinkerglass_control_v1_LoaderHealth *h = &st->session.health;
-    line[0] = 0;
     if (st->session.has_health)
-        snprintf(line, sizeof line, TGC_HEALTH_FMT, (int)h->pid, (int)h->loaded, (int)h->expected, (long)h->frames,
-                 (int)h->seconds);
-    j_opt("health", line);
-    printf("}");
-    j_str("stock_ui", st->stock_ui);
-    j_tri("vendor_ro", st->has_vendor_ro, st->vendor_ro);
-    printf("}\n");
+        printf("health: ui %d, %d of %d modules, %ld frames, %d s\n", (int)h->pid, (int)h->loaded, (int)h->expected,
+               (long)h->frames, (int)h->seconds);
+    else
+        printf("health: -\n");
+    printf("stock_ui: %s\n", dash(st->stock_ui));
+    printf("vendor_ro: %s\n", !st->has_vendor_ro ? "-" : yesno(st->vendor_ro));
 }
 
 static int cmd_status(void) {
     static tinkerglass_control_v1_TgdStatus st;
     tgd_status_fill(&st);
-    status_json(&st);
+    status_text(&st);
     return 0;
 }
 
@@ -141,32 +133,26 @@ static int cmd_log(int lines) {
         if (buf[start - 1] == '\n' && start != len && ++seen >= lines) break;
         start--;
     }
-    fputs("{\"ok\":true,\"log\":", stdout);
-    tgc_json_str(stdout, buf + start);
-    fputs("}\n", stdout);
+    fputs(buf + start, stdout);
     free(buf);
     return 0;
 }
 
 /* ---- small state commands ------------------------------------------------- */
 
-static int ok(void) { fputs("{\"ok\":true}\n", stdout); return 0; }
+/* The one line a command prints: what it did, for people (and as Response.message for hosts). */
+static int ok(const char *what) { printf("%s\n", what); return 0; }
 
 /* ---- settings: the same writer as the settings app and core.link (tgc_cfg_*) --------------- */
 
 static void print_config(const char *mod) {
     tgc_cfg_field f[32];
     int n = tgc_cfg_fields(mod, f, 32);
-    fputs("\"config\":{", stdout);
     for (int i = 0; i < n; i++) {
         char v[TGC_CFG_VALUE];
         if (tgc_cfg_get(mod, f[i].key, v, sizeof v) < 0) v[0] = 0;
-        if (i) putchar(',');
-        tgc_json_str(stdout, f[i].key);
-        putchar(':');
-        tgc_json_str(stdout, v);
+        printf("%s=%s\n", f[i].key, v);
     }
-    putchar('}');
 }
 
 /* tgd config get <mod> | set <mod> key=value ... */
@@ -194,11 +180,8 @@ static int cmd_config(int argc, char **argv) {
     } else if (strcmp(argv[2], "get")) {
         return tgd_fail("usage: tgd config get <mod> | set <mod> key=value ...");
     }
-    printf("{\"ok\":true,\"mod\":");
-    tgc_json_str(stdout, mod);
-    printf(",\"reload\":%s,", reload ? "true" : "false");
     print_config(mod);
-    fputs("}\n", stdout);
+    if (reload) puts("a changed setting takes effect after a UI reload");
     return 0;
 }
 
@@ -248,7 +231,8 @@ int tgd_arm(int on, char *err, size_t n) {
 
 static int cmd_arm(int on) {
     char err[300];
-    return tgd_arm(on, err, sizeof err) < 0 ? tgd_fail("%s", err) : ok();
+    if (tgd_arm(on, err, sizeof err) < 0) return tgd_fail("%s", err);
+    return ok(on ? "boot start armed: the next normal power-on starts the mods" : "boot start off");
 }
 
 static int cmd_safe(int on) {
@@ -259,6 +243,7 @@ static int cmd_safe(int on) {
         /* an armed trigger stays: the next boot proves the handoff and removes
          * it itself, without ever touching the UI */
         tgc_log('I', "tgd", "kill switch on");
+        return ok("kill switch on: no session starts, at power-on or by hand (tgd safe off)");
     } else {
         unlink(p);
         tgc_log('I', "tgd", "kill switch off");
@@ -266,7 +251,7 @@ static int cmd_safe(int on) {
         if (tgc_exists(p) && !boot_trigger_present() && boot_trigger_plant() < 0)
             return tgd_fail("kill switch off, but the boot trigger could not be planted (see the log)");
     }
-    return ok();
+    return ok("kill switch off");
 }
 
 int tgd_stop_to_stock(void) {
@@ -278,7 +263,9 @@ int tgd_stop_to_stock(void) {
 }
 
 static int cmd_stop(void) {
-    return tgd_stop_to_stock() < 0 ? tgd_fail("session did not stop") : ok();
+    int was = tgc_session_running();
+    if (tgd_stop_to_stock() < 0) return tgd_fail("session did not stop");
+    return ok(was ? "stopped; the stock UI is back" : "no session was running");
 }
 
 /* ---- power: the session reboots or powers off, a shell may not ----------------------------- */
@@ -320,7 +307,7 @@ int tgd_power_off(void) {
 static int cmd_power(const char *what) {
     if (!what || (strcmp(what, "reboot") && strcmp(what, "off"))) return tgd_fail("usage: tgd power reboot|off");
     int off = !strcmp(what, "off");
-    if (tgc_power_request(off) == 0) return ok();
+    if (tgc_power_request(off) == 0) return ok(off ? "the goggles switch off" : "the goggles reboot");
     if (errno == ESRCH)
         return tgd_fail("no session runs: the session %s the goggles (init refuses sys.powerctl to this "
                         "shell), so the mods have to be running",
@@ -331,7 +318,7 @@ static int cmd_power(const char *what) {
 static void usage(void) {
     fputs("usage: tgd boot|start [--detach]|stop|status|log [-n N]|commit <stage> [--ram]|\n"
           "           finalize|settle <dir> <install-id> arm|disarm|rollback|revert <from> <install-id> <to>|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
-          "           power reboot|off|config get|set <mod> [key=value ...]|journal <text>|version\n",
+          "           power reboot|off|config get|set <mod> [key=value ...]|journal <text>|natartos [remove]|version\n",
           stderr);
 }
 
@@ -375,6 +362,9 @@ int main(int argc, char **argv) {
         if (argc >= 4 && !strcmp(argv[2], "-n")) n = atoi(argv[3]);
         return cmd_log(n > 0 ? n : 200);
     }
+    /* the long ones say what they do while they do it (the server forwards it as progress) */
+    static const char *const talk[] = { "commit", "settle", "finalize", "rollback", "revert", "uninstall", "leave-ram", "natartos" };
+    for (size_t i = 0; i < sizeof talk / sizeof talk[0]; i++) if (!strcmp(c, talk[i])) tgc_log_echo(1);
     if (!strcmp(c, "commit")) {
         if (argc < 3) { usage(); return 2; }
         return cmd_commit(argv[2], has & 8);
@@ -402,9 +392,10 @@ int main(int argc, char **argv) {
             if (i + 1 < argc) strncat(msg, " ", sizeof msg - strlen(msg) - 1);
         }
         tgc_log('I', "journal", "%s", msg);
-        return ok();
+        return ok("logged");
     }
-    if (!strcmp(c, "version")) { printf("{\"ok\":true,\"tgd\":\"%s\",\"sdk\":\"%s\"}\n", TG_BUILD_VERSION, TG_SDK_VERSION); return 0; }
+    if (!strcmp(c, "natartos")) return cmd_natartos(argc >= 3 && !strcmp(argv[2], "remove"));
+    if (!strcmp(c, "version")) { printf("tgd %s (sdk %s)\n", TG_BUILD_VERSION, TG_SDK_VERSION); return 0; }
     usage();
     return 2;
 }

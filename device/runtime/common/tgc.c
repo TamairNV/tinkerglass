@@ -460,21 +460,7 @@ int tgc_sha256_file(const char *path, char hex[65], long long *size) {
     return 0;
 }
 
-/* ---- JSON + validation ---------------------------------------------------- */
-
-void tgc_json_str(FILE *f, const char *s) {
-    if (!s) { fputs("null", f); return; }
-    fputc('"', f);
-    for (; *s; s++) {
-        unsigned char ch = (unsigned char)*s;
-        if (ch == '"' || ch == '\\') { fputc('\\', f); fputc(ch, f); }
-        else if (ch == '\n') fputs("\\n", f);
-        else if (ch == '\t') fputs("\\t", f);
-        else if (ch < 0x20) fprintf(f, "\\u%04x", ch);
-        else fputc(ch, f);
-    }
-    fputc('"', f);
-}
+/* ---- validation ---------------------------------------------------------- */
 
 int tgc_valid_token(const char *s, size_t max) {
     size_t n = 0;

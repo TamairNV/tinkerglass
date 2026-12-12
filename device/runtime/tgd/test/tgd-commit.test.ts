@@ -293,7 +293,8 @@ describe("commit", () => {
     const p = spawnSync(TGD, ["commit", stage(r, { version: "0.2.0" })], {
       env: { ...r.env, TG_TEST_REMOUNT_FAIL: "1" }, encoding: "utf8",
     });
-    assert.match(p.stdout, /"ok":false/);
+    assert.equal(p.status, 1);
+    assert.match(p.stdout, /cannot remount/);
     assert.equal(readlinkSync(join(r.dir, "vendor/tinkerglass/current")), before);
   });
 
@@ -369,7 +370,8 @@ describe("commit", () => {
       const b = tgd(r, "commit", stage(r, { version: "0.2.0" })).dir;
       assert.equal(tgd(r, "finalize").ok, true);
       const c = tgd(r, "commit", stage(r, { version: "0.3.0" })).dir;
-      assert.deepEqual(tgd(r, "revert", String(c), installId(r), String(b)), { ok: true, swapped: true, current: b });
+      const rv = tgd(r, "revert", String(c), installId(r), String(b));
+      assert.deepEqual([rv.ok, rv.swapped, rv.current], [true, true, b]);
       assert.deepEqual(tgd(r, "status").other_versions, [a]);
       assert.ok(maps().includes(mapped + "\n"));
       assert.ok(vendorRo(r));
@@ -389,7 +391,8 @@ describe("commit", () => {
     assert.equal(full.ok, false);
     assert.match(String(full.error), /not enough space/);
     assert.ok(published(r, a));
-    assert.deepEqual(tgd(r, "revert", String(b), installId(r), String(a)), { ok: true, swapped: true, current: a });
+    const rv = tgd(r, "revert", String(b), installId(r), String(a));
+    assert.deepEqual([rv.ok, rv.swapped, rv.current], [true, true, a]);
     assert.ok(!published(r, b));
     const c = tgd(small, "commit", stage(r, { version: "0.3.0", ...pad }));
     assert.equal(c.ok, true, JSON.stringify(c));
@@ -411,7 +414,7 @@ describe("commit", () => {
       assert.equal(remounts(r), before, "and has not touched /vendor");
       writeFileSync(release, "");
       assert.equal(await exited(fin), 0);
-      assert.match(outp, /"ok":true/);
+      assert.match(outp, /^kept v/);
     } finally { writeFileSync(release, ""); await exited(holder); }
   });
 
@@ -537,7 +540,8 @@ describe("commit", () => {
     rmSync(cfg, { recursive: true });
     writeFileSync(cfg, "not a directory");
     const p = spawnSync(join(r.dir, "vendor/tinkerglass", String(v), "bin/tgd"), ["uninstall", "--purge"], { env: r.env, encoding: "utf8" });
-    assert.match(p.stdout, /"ok":true/, p.stdout + p.stderr);
+    assert.equal(p.status, 0, p.stdout + p.stderr);
+    assert.match(p.stdout, /^removed with config and data/);
     assert.ok(!existsSync(join(r.dir, "data/tinkerglass")), "the temp folder with it");
   });
 
@@ -545,7 +549,8 @@ describe("commit", () => {
     const r = makeRoot();
     const v = tgd(r, "commit", stage(r, { binaries: { "bin/tgd": readFileSync(TGD) } })).dir;
     const p = spawnSync(join(r.dir, "vendor/tinkerglass", String(v), "bin/tgd"), ["uninstall"], { env: r.env, encoding: "utf8" });
-    assert.match(p.stdout, /"ok":true/, p.stdout + p.stderr);
+    assert.equal(p.status, 0, p.stdout + p.stderr);
+    assert.match(p.stdout, /^removed; config and data kept/);
     assert.ok(!existsSync(join(r.dir, "vendor/tinkerglass")));
     assert.ok(!existsSync(join(r.dir, "data/tinkerglass/tmp")), "no copy left: the temp folder is not user data");
     assert.ok(existsSync(join(r.dir, "data/tinkerglass/config")));

@@ -2,9 +2,9 @@
 // Run: pnpm test (or tsx --test device/runtime/tgd/test/tgd-start.test.ts)
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { makeRoot, stage, tgd, read, ctl, sleep, until, session, killUi, exited, installArmed, describe, test } from "./tgd.fixture.ts";
+import { TGD, makeRoot, stage, tgd, healthyNow, read, ctl, sleep, until, session, killUi, exited, installArmed, describe, test } from "./tgd.fixture.ts";
 
 describe("start", () => {
   test("kill switch blocks manual starts", () => {
@@ -66,8 +66,7 @@ describe("start", () => {
       `I DUSS7F  : 1,10,real_soc:${soc},bat_on_charge:${charging},full_capacity:2,current:0,temperature:${temp},len:43\n`;
     // a tail long enough to need the seek, and an older report before the newest one
     writeFileSync(join(r.dir, "blackbox/system/system.log"), "x".repeat(70000) + line(61, 0, 240) + line(97, 1, 251));
-    const b = tgd(r, "status").battery as { soc: number; charging: boolean; temp_c10: number };
-    assert.deepEqual(b, { soc: 97, charging: true, temp_c10: 251 });
+    assert.equal(tgd(r, "status").battery, "97% charging, 25.1 C");
   });
 
   for (const [what, line] of [["reboot", /rebooting the goggles/], ["off", /powering the goggles off/]] as const) {
@@ -157,7 +156,7 @@ describe("start", () => {
     tgd(r, "commit", stage(r));
     const res = tgd(r, "start", "--detach");
     assert.equal(res.detached, true);
-    await until(() => (tgd(r, "status") as unknown as { session: { info: string | null } }).session.info?.includes("healthy=1") ?? false);
+    await until(() => healthyNow(r));
     assert.equal(tgd(r, "stop").ok, true);
   });
 
@@ -170,7 +169,7 @@ describe("start", () => {
     await until(() => read(r, "ui.log").split("\n").filter((l) => l.startsWith("start")).length === 2);
     assert.ok(!existsSync(join(r.dir, "data/tinkerglass/run/reload.req")), "request consumed");
     assert.equal(read(r, "data/tinkerglass/state/last_crash"), "", "not a crash");
-    await until(() => (tgd(r, "status") as unknown as { session: { info: string | null } }).session.info?.includes("healthy=1") ?? false);
+    await until(() => healthyNow(r));
     assert.equal(tgd(r, "stop").ok, true);
   });
 

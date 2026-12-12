@@ -1,6 +1,6 @@
 /*
  * Reading tinkerglass' state: the installed version, the session, boot start, the battery, and
- * the status made of them. Shared by tgd (`tgd status`, as JSON for the ADB shell) and core.link
+ * the status made of them. Shared by tgd (`tgd status`, as text for people) and core.link
  * (Request.status), so both report the same. Nothing here changes state except tgd_session_stop
  * (a request file the session acts on).
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -11,6 +11,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -25,9 +26,7 @@ int tgd_fail(const char *fmt, ...) {
     vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
     tgc_log('E', "tgd", "%s", msg);
-    fputs("{\"ok\":false,\"error\":", stdout);
-    tgc_json_str(stdout, msg);
-    fputs("}\n", stdout);
+    printf("%s\n", msg);
     return 1;
 }
 
@@ -43,6 +42,16 @@ int tgd_current_dir(char *out, int n) {
     if (target[0] != 'v' || !tgc_valid_token(target, (size_t)n - 1)) { errno = EINVAL; return -1; }
     memcpy(out, target, (size_t)r + 1);
     return 0;
+}
+
+int tgd_lock_vendor(int flags) {
+    char vm[TGC_PATH_MAX];
+    tgc_path(vm, sizeof vm, TG_PATH_VENDOR_MOUNT);
+    int fd = open(vm, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    while (flock(fd, flags) < 0)
+        if (errno != EINTR) { close(fd); return -1; }
+    return fd;
 }
 
 int tgd_load_current(idx_t *x, char *err, int errlen) {
@@ -133,14 +142,15 @@ const char *tgd_session_mode(int mode) {
          : mode == tinkerglass_control_v1_SessionMode_SESSION_MODE_START ? "start" : "";
 }
 
-/* run/session (TGC_SESSION_FMT; up to 0.3.0 without dir); 0 when there is none or it does not parse */
+/* run/session (TGC_SESSION_FMT; up to 0.3.0 without dir and version); 0 when there is none or it
+ * does not parse */
 static int read_session(tinkerglass_control_v1_SessionInfo *si) {
     char line[256], mode[16];
     int tgd, ui, healthy;
     long long started;
     read_trim(TG_PATH_RUN, TG_FILE_SESSION, line, sizeof line);
-    if (sscanf(line, "mode=%15s tgd=%d ui=%d started=%lld healthy=%d dir=%63s", mode, &tgd, &ui, &started, &healthy,
-               si->dir) < 5)
+    if (sscanf(line, "mode=%15s tgd=%d ui=%d started=%lld healthy=%d dir=%63s version=%47s", mode, &tgd, &ui, &started,
+               &healthy, si->dir, si->tgd_version) < 5)
         return 0;
     si->mode = !strcmp(mode, "boot")    ? tinkerglass_control_v1_SessionMode_SESSION_MODE_BOOT
              : !strcmp(mode, "start") ? tinkerglass_control_v1_SessionMode_SESSION_MODE_START

@@ -23,6 +23,12 @@ char *tgc_path(char *out, size_t n, const char *abs);
 /* tgc_path of "<dir>/<name>" */
 char *tgc_join(char *out, size_t n, const char *dir, const char *name);
 
+/* The temp folder (paths.tmp): the one place the ADB shell may write and execute under enforcing
+ * SELinux. Every user gets its path here. The first of our processes that asks after a boot empties
+ * it (under a lock; its own program is kept if it lives inside), so a host starts its server (which
+ * asks at once) before it writes anything else there. 0, or -1 with errno. */
+int tgc_tmp_dir(char *out, size_t n);
+
 int tgc_exists(const char *path);          /* real path */
 int tgc_is_dir(const char *path);
 long tgc_read(const char *path, char *buf, size_t n);   /* NUL-terminated; -1 on error */

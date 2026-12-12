@@ -336,26 +336,22 @@ static void usage(void) {
 }
 
 /* Rollback and uninstall may need to remove the very binary running the command.
- * Leave it before changing the install, not by exempting our own PID from pruning. */
+ * Leave it before changing the install, not by exempting our own PID from pruning. The copy goes to
+ * the temp folder: the ADB shell, which runs these, may execute programs only there under enforcing. */
 static int leave_vendor_image(char **argv) {
-    char exe[TGC_PATH_MAX], root[TGC_PATH_MAX], data[TGC_PATH_MAX], run[TGC_PATH_MAX], copy[TGC_PATH_MAX];
+    char exe[TGC_PATH_MAX], root[TGC_PATH_MAX], tmp[TGC_PATH_MAX], copy[TGC_PATH_MAX + 32];
     ssize_t len = readlink("/proc/self/exe", exe, sizeof exe);
     if (len < 0 || (size_t)len == sizeof exe) return -1;
     exe[len] = 0;
-    P(run, TG_PATH_RUN);
-    snprintf(copy, sizeof copy, "%s/tgd.%d", run, (int)getpid());
+    if (tgc_tmp_dir(tmp, sizeof tmp) < 0) {
+        tgc_log('E', "tgd", "temp folder %s: %s", TG_PATH_TMP, strerror(errno));
+        return -1;
+    }
+    snprintf(copy, sizeof copy, "%s/tgd.%d", tmp, (int)getpid());
     if (!strcmp(copy, exe)) return unlink(copy);
     P(root, TG_PATH_VENDOR_ROOT);
     size_t n = strlen(root);
     if (strncmp(exe, root, n) || exe[n] != '/') return 0;
-    /* only the dirs the copy needs: uninstall --purge must work past a broken data dir */
-    char why[300];
-    P(data, TG_PATH_DATA_ROOT);
-    if (tree_dir(data, TG_TREE_DATA_MODE, TG_TREE_DATA_LABEL, 1, 0, why, sizeof why) < 0 ||
-        tree_dir(run, TG_TREE_DATA_MODE, TG_TREE_DATA_LABEL, 1, 0, why, sizeof why) < 0) {
-        tgc_log('E', "tgd", "%s", why);
-        return -1;
-    }
     if (tgc_copy_file("/proc/self/exe", copy, 0755) < 0) return -1;
     execv(copy, argv);
     unlink(copy);

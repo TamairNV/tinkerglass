@@ -177,6 +177,56 @@ int tgc_copy_file(const char *src, const char *dst, mode_t mode) {
     return rc;
 }
 
+/* ---- the temp folder ------------------------------------------------------ */
+
+/* everything in dir except keep (and the lock); a directory on keep's way is emptied, not removed */
+static int empty_but(const char *dir, const char *keep) {
+    DIR *d = opendir(dir);
+    if (!d) return -1;
+    int rc = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || !strcmp(e->d_name, ".lock")) continue;
+        char p[TGC_PATH_MAX];
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        size_t l = strlen(p);
+        if (!strcmp(p, keep)) continue;
+        if (!strncmp(keep, p, l) && keep[l] == '/') { if (empty_but(p, keep) < 0) rc = -1; continue; }
+        if (tgc_rm_rf(p) < 0) rc = -1;
+    }
+    closedir(d);
+    return rc;
+}
+
+static void boot_id(char *out, size_t n) {
+#ifdef TG_HOST
+    const char *t = getenv("TG_TEST_BOOT_ID");
+    if (t) { snprintf(out, n, "%s\n", t); return; }
+#endif
+    if (tgc_read("/proc/sys/kernel/random/boot_id", out, n) < 0) out[0] = 0;
+}
+
+int tgc_tmp_dir(char *out, size_t n) {
+    tgc_path(out, n, TG_PATH_TMP);
+    if (tgc_mkdirs(out, 0755) < 0) return -1;
+    char lock[TGC_PATH_MAX], mark[TGC_PATH_MAX], now[64], was[64], exe[TGC_PATH_MAX];
+    snprintf(lock, sizeof lock, "%s/.lock", out);
+    snprintf(mark, sizeof mark, "%s/.boot", out);
+    boot_id(now, sizeof now);
+    if (!now[0]) return 0;                   /* no boot id: nothing to compare, nothing removed */
+    int fd = open(lock, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    while (flock(fd, LOCK_EX) < 0 && errno == EINTR) {}
+    if (tgc_read(mark, was, sizeof was) < 0 || strcmp(was, now)) {
+        ssize_t k = readlink("/proc/self/exe", exe, sizeof exe - 1);
+        exe[k > 0 ? k : 0] = 0;
+        if (empty_but(out, exe) < 0) tgc_log('W', "tgc", "%s: not everything of the last boot could be removed", out);
+        tgc_write_str(mark, now);
+    }
+    close(fd);
+    return 0;
+}
+
 int tgc_session_running(void) {
     char p[TGC_PATH_MAX];
     tgc_join(p, sizeof p, TG_PATH_RUN, "session.lock");

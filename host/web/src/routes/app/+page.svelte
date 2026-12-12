@@ -8,6 +8,7 @@
   import Overview from "#web/components/Overview.svelte";
   import UpdateRequired from "#web/components/UpdateRequired.svelte";
   import Working from "#web/components/Working.svelte";
+  import ReportButtons from "#web/components/ReportButtons.svelte";
 
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
   const webusb = typeof navigator !== "undefined" && "usb" in navigator && window.isSecureContext;
@@ -35,7 +36,7 @@
       <Icon name="alert" />
       <strong>Something went wrong</strong>
       <Message text={app.error} />
-      <div><button class="link" onclick={() => (app.error = null)}>Dismiss</button></div>
+      <div class="row"><button class="link" onclick={() => (app.error = null)}>Dismiss</button> <ReportButtons /></div>
     </div>
   {/if}
 

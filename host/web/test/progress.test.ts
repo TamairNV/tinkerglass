@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { device, firmwareFromBuild, firmwareInfo } from "../../core/src/contract.ts";
 import type { SessionProgress } from "../../core/src/session.ts";
 import { firmwareWarning } from "../src/lib/firmware.ts";
-import { TYPICAL, bytes, estimate, formatRemaining, timeline, uploadRate } from "../src/lib/progress.ts";
+import { SLOW_S, TYPICAL, bytes, estimate, formatRemaining, timeline, uploadRate } from "../src/lib/progress.ts";
 
 const ALL = ["check", "prepare", "upload", "commit", "start", "health"] as const;
 const H = device.limits.health_check_s, SETTLE = device.limits.ui_settle_s;
@@ -116,4 +116,18 @@ test("untested and unknown firmware: the 1600 ADB and SELinux values, no boot st
     assert.equal(fw.selinuxEnforceOffset, 1);
     assert.equal(fw.bootStart, false);
   }
+});
+
+test("a step well past its usual time says so, naming the step; the dangerous write shows tgd's line", () => {
+  const t = timeline([...ALL], 0, { totalHint: 400_000, priorRate: 200_000 });
+  t.step = "commit";
+  t.stepAt = 0;
+  assert.equal(estimate(t, (SLOW_S.commit - 1) * 1000).slow, null);
+  assert.equal(estimate(t, (SLOW_S.commit + 1) * 1000).slow, "Install is taking longer than expected");
+  assert.equal(estimate(t, 1000).writing, false);
+  t.writing = true;
+  t.detail = "writing v0.4.0 to /vendor";
+  const e = estimate(t, 1000);
+  assert.equal(e.writing, true);
+  assert.equal(e.detail, "writing v0.4.0 to /vendor");
 });

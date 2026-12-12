@@ -51,12 +51,12 @@ function status(p: Partial<TgdStatus> = {}, running = true, healthy = true): Tgd
     boot_start_installed: true, boot_trigger: false, armed: false, disabled: false, attempts: 0, attempts_max: 2,
     build: { current: "10.00.67.17", installed: "10.00.67.17" }, last_boot: null, last_crash: null,
     session: running ? {
-      running: true, info: { mode: SessionMode.START, tgdPid: 100, uiPid: 200, startedMs: Date.now() - 40000, healthy, dir: "v0.1.0" },
+      running: true, info: { mode: SessionMode.START, tgdPid: 100, uiPid: 200, startedMs: Date.now() - 40000, healthy, dir: "v0.1.0", tgdVersion: "0.1.0" },
       health: { pid: 200, loaded: 4, expected: 4, frames: 310, seconds: 30 },
     }
       : { running: false, info: null, health: null },
     stock_ui: running ? "stopped" : "running", vendor_ro: true, ram: false, tree: null,
-    battery: { soc: 82, charging: true, temp_c10: 275 }, ...p,
+    battery: { soc: 82, charging: true, temp_c10: 275 }, usb: { enabled: true, active: true }, ...p,
   };
 }
 

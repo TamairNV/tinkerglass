@@ -6,6 +6,7 @@
   import { app } from "#web/app.svelte.ts";
   import { STEPS, estimate, formatRemaining } from "#web/progress.ts";
   import Icon from "./Icon.svelte";
+  import ReportButtons from "./ReportButtons.svelte";
 
   /** compact: in the overview (restart, applying settings); slim: a small box while the final
    *  health check of an install runs behind the overview */
@@ -68,6 +69,12 @@
         <h2>{app.op?.title ?? app.busy ?? "Working"}…</h2>
         {#if !compact}<p class="muted small">Keep the goggles plugged in. Their screen goes dark for a moment while the menu restarts.</p>{/if}
       </div>
+      {#if est.writing}
+        <p class="note warn small" role="status"><strong>Writing to the goggles now.</strong> Do not unplug them or switch them off until this step ends.</p>
+      {/if}
+      {#if est.slow}
+        <p class="note small" role="status">{est.slow}. It goes on by itself; the details below say what the goggles do.</p>
+      {/if}
       <ol class="steps">
         {#each steps as s (s.key)}
           {@const st = est.states[s.key]}
@@ -91,8 +98,9 @@
         {/each}
       </ol>
       {#if !compact}
-        <div>
+        <div class="row">
           <button class="link small" onclick={() => (showLog = !showLog)} aria-expanded={showLog}>{showLog ? "Hide" : "Show"} details</button>
+          <ReportButtons />
         </div>
         {#if showLog}<pre class="log">{app.lines.slice(-30).join("\n")}</pre>{/if}
       {/if}

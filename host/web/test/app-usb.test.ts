@@ -6,6 +6,7 @@ import { compileModule } from "svelte/compiler";
 import ts from "typescript";
 import type { Bundle } from "#core/bundle.ts";
 import { USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, type LinkEvent } from "#core/link.ts";
+import { StaysEnforcing } from "#core/selinux.ts";
 import type { WebAdbDevice } from "../src/lib/webadb.ts";
 
 // The page's two transports, faked: the control link on a USBDevice (`connectControl`), ADB
@@ -179,5 +180,44 @@ test("the web app uses one transport at a time, and only the goggles it is conne
       assert.equal(adb.closes, 2);
       await app.disconnect();
     }
+  });
+  await t.test("a lost link falls back to ADB with the page's server, and back to the link once the mods run", async () => {
+    const tick = () => (app as unknown as { healthTick(): Promise<void> }).healthTick();
+    app.disconnected = false;
+    await app.reconnect();
+    assert.equal(app.g?.via, "usb");
+    goggles.running = false;
+    assert.ok(emit);
+    emit({ $case: "closing", closing: { reason: "fixture" } });
+    for (let i = 0; i < 400 && app.g?.via !== "adb"; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(app.g?.via, "adb", "ADB took over by itself");
+    assert.equal(app.link, null);
+    assert.equal(app.status?.session.running, false);
+    goggles.running = true;
+    await tick();
+    assert.equal(app.dev, null);
+    assert.equal(app.g?.via, "usb", "the link again once the mods run");
+    await app.disconnect();
+  });
+
+  await t.test("goggles that stay enforcing are refused at once, with the reason, and not retried", async () => {
+    let serves = 0;
+    fx.adbConnect = async (_exact, usb) => {
+      const d = new AdbFixture((usb as Usb | undefined) ?? b);
+      d.serve = async () => { serves++; throw new StaysEnforcing(undefined); };
+      adbs.push(d);
+      return d;
+    };
+    app.disconnected = false;
+    const adb = await fx.adbConnect(false, b) as AdbFixture;
+    serves = 0;
+    app.dev = asAdb(adb);
+    app.usb = b as unknown as USBDevice;
+    await app.refresh().catch(() => {});
+    assert.match(app.error ?? "", /SELinux stays enforcing/);
+    assert.equal(app.dev, null, "the page let go of the goggles");
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(serves, 1, "one server start, no retry");
+    app.error = null;
   });
 });

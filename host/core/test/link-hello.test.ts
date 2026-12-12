@@ -4,7 +4,7 @@
 // last status because the health poll never counted a failure.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ServerMessage } from "../src/gen/tinkerglass-control.ts";
+import { ServerMessage, Welcome as WelcomeCodec } from "../src/gen/tinkerglass-control.ts";
 import { ControlLink, OutdatedGoggles, PROTOCOL, Protocol, Role, frame, type Pipe, type Welcome } from "../src/link.ts";
 
 const never = () => new Promise<never>(() => {});
@@ -36,7 +36,7 @@ test("a status request gives up when nothing answers after the write", async () 
 // After the hello, a request is bounded the same way: a write that never completes, or a link
 // that is lost while the request waits, must not leave the caller hanging.
 const welcomeOf = (w: Partial<Welcome>) =>
-  frame(ServerMessage.encode({ body: { $case: "welcome", value: { protocol: PROTOCOL, version: "", interface: 0, capabilities: [], ...w } } }).finish());
+  frame(ServerMessage.encode({ body: { $case: "welcome", value: { protocol: PROTOCOL, version: "", interface: 0, ...w } } }).finish());
 
 function linkWith(send: Pipe["send"], recvAfterWelcome: () => Promise<Uint8Array>, protocol: number = PROTOCOL) {
   let first = true;
@@ -78,7 +78,10 @@ test("a request fails as soon as the link is lost", async () => {
 });
 
 test("goggles with an older control protocol are refused: they need an update first", async () => {
-  const old = welcomeOf({ protocol: Protocol.V1, version: "0.1.1" });   // as tinkerglass 0.1.1 answers
+  // as tinkerglass 0.1.1 answers: V1's Welcome also listed capabilities (field 4), which a V2 client
+  // skips (Welcome is frozen: it decodes in every protocol)
+  const welcome = [...WelcomeCodec.encode({ protocol: Protocol.V1, version: "0.1.1", interface: 0 }).finish(), 0x22, 0x02, 0x01, 0x02];
+  const old = frame(Uint8Array.from([0x0a, welcome.length, ...welcome]));
   let sent = false;
   const pipe: Pipe = {
     send: async () => {},

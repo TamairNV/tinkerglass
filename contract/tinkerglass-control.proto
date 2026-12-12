@@ -1,10 +1,11 @@
 // tinkerglass control protocol: the two control interfaces of the tinkerglass USB mode
 // ("tinkerglass control 0", ff/54/01, by convention the web app or `tg`; "tinkerglass control 1",
-// ff/54/02, by convention a PC app such as eyepiece-pc). Both interfaces are identical: the same
-// server (core.link, device/core/link) answers the same messages on each, and any client may use
-// either. docs/architecture.md, "Control link", has the design.
+// ff/54/02, by convention a PC app such as eyepiece-pc), and `tinkerglass_link --stdio` over ADB.
+// The same server (core.link, device/core/link) answers the same messages on each, and any client
+// may use either. docs/architecture.md, "Control link", has the design.
 //
-// Framing: one message per USB bulk transfer, in both directions:
+// Framing: one message per USB bulk transfer, in both directions (on --stdio the frames follow
+// each other on stdin and stdout):
 //
 //   u8 'T' (0x54) | u8 frame version (1) | u16le flags | u32le length | `length` bytes of protobuf
 //
@@ -13,10 +14,16 @@
 // length to join a transfer that arrived in pieces. Flags are 0; a receiver drops a frame with a
 // flag it does not know, or another frame version. Payloads are at most 16 KiB.
 //
-// Compatibility: field numbers are permanent, unknown fields are skipped, and new requests and
-// replies are new oneof members (a server answers a request it does not know with
-// CODE_UNKNOWN_REQUEST). `protocol` changes only for an incompatible change of meaning; a client
-// that needs a newer one than Welcome says uses ADB, which can update the goggles.
+// Versions: client and server speak exactly one protocol each, the highest value of `Protocol`,
+// and talk only when the two are equal. The server answers a Hello of another protocol with its
+// Welcome (so the client learns what the goggles speak), then Event.closing, and serves nothing
+// else; a client that gets a Welcome of another protocol stops there too. Goggles with an older
+// protocol are updated over ADB, where the host runs its own server (`--stdio`).
+//
+// Frozen, in every protocol: the frame header, the `hello` and `welcome` members (1) of the
+// envelopes and the Hello and Welcome messages. Everything else may change with a new protocol
+// (a new value of `Protocol`); a change of this file without one is refused by `./tg dev proto
+// --check-bump` (CI).
 // Copies of this file live in other programs (eyepiece-pc's contract/); change it here first.
 syntax = "proto3";
 
@@ -25,7 +32,8 @@ package tinkerglass.control.v1;
 enum Protocol {
   PROTOCOL_UNSPECIFIED = 0;
   PROTOCOL_V1 = 1;                  // tinkerglass 0.1.1 to 0.2.0
-  PROTOCOL_V2 = 2;                  // this file: tgd's status and the disk usage typed, not as text
+  PROTOCOL_V2 = 2;                  // this file: tgd's status and the disk usage typed, not as text;
+                                    // exact versions, no capabilities
 }
 
 message ClientMessage {
@@ -55,28 +63,18 @@ enum Role {
 
 // The client's first message on an interface. The server answers with Welcome; a client skips
 // anything before it (a reply to an earlier client may still be queued on the IN endpoint).
+// Frozen (see the top).
 message Hello {
   Role role = 1;
   uint32 protocol = 2;              // the client's Protocol
   string client = 3;                // name and version, for the goggles' log ("eyepiece-pc 0.6.0")
 }
 
-enum Capability {
-  CAPABILITY_UNSPECIFIED = 0;
-  CAPABILITY_LAUNCH = 1;            // Request.launch
-  CAPABILITY_STATUS = 2;            // Request.status
-  CAPABILITY_CONFIG = 3;            // Request.get_config, Request.set_config
-  CAPABILITY_FILES = 4;             // Request.read_file, Request.write_file, Request.disk_usage
-  CAPABILITY_EVENTS = 5;            // Subscribe and Event
-  CAPABILITY_RELOAD = 6;            // Request.reload
-  CAPABILITY_SCHEMA = 7;            // Request.get_schema
-}
-
+// Frozen (see the top). Field 4 was V1's list of capabilities: never use it again.
 message Welcome {
   uint32 protocol = 1;              // the server's Protocol
-  string version = 2;               // the running tinkerglass build
-  uint32 interface = 3;             // which control interface this is: 0 or 1
-  repeated Capability capabilities = 4;
+  string version = 2;               // the server's tinkerglass build
+  uint32 interface = 3;             // which control interface this is: 0 or 1 (0 on --stdio)
 }
 
 message Request {
@@ -100,8 +98,8 @@ enum Code {
   CODE_OK = 0;
   CODE_UNKNOWN_REQUEST = 1;         // this server does not know the request
   CODE_INVALID = 2;                 // malformed (bad argument, missing field)
-  CODE_NOT_INSTALLED = 3;           // no such app entry in the installed version
-  CODE_NO_UI = 4;                   // the goggles' menu did not take the request (UI not running)
+  CODE_NOT_INSTALLED = 3;           // nothing is installed, or no such app entry in the installed version
+  CODE_NO_UI = 4;                   // the goggles' menu did not take the request, or no session runs
   CODE_ALREADY_RUNNING = 5;         // Launch without `replace` while the app runs; body says which
   CODE_FAILED = 6;                  // the app did not start, or exited during its start
   CODE_TIMEOUT = 7;                 // the app started but did not report ready in time
@@ -148,14 +146,12 @@ message Status {
   string version = 1;               // the running tinkerglass build
   repeated App apps = 4;            // the installed app entries (menu entries with a program)
   TgdStatus tgd_status = 6;         // `tgd status`; the session's mode and health: session.info
-  reserved 2, 3;                    // V1: the session's mode as text, and whether it is healthy
-  reserved 5;                       // V1: tgd_status as tgd's JSON line
-  reserved "session", "healthy", "tgd";
 }
 
-// `tgd status`: the values of its JSON line, "" where the JSON has null.
+// `tgd status`: the values of its JSON line, "" where the JSON has null. Over --stdio the host's
+// server reads the installed version's state, whatever version that is.
 message TgdStatus {
-  string tgd = 2;                   // tgd's build
+  string tgd = 2;                   // tgd's build (over --stdio: the installed version's, "" if none)
   bool installed = 3;
   string version = 4;               // the installed version
   string dir = 5;                   // its directory under the vendor root
@@ -362,8 +358,6 @@ message FileWritten {
 message GetDiskUsage {}
 
 message DiskUsage {
-  reserved 1;                       // V1: the mounts as `df -k` text
-  reserved "df";
   repeated Mount mounts = 2;
 }
 
@@ -404,7 +398,8 @@ message ConfigChanged {
 }
 
 // The server stops (the session ends): nothing answers on this interface until the next session.
-// Sent to every subscriber.
+// Sent to every subscriber; also right after the Welcome to a Hello of another protocol (to any
+// client), with what to update.
 message Closing {
   string reason = 1;
 }

@@ -1,15 +1,16 @@
 /// <reference types="w3c-web-usb" />
-// The control link: tinkerglass' control protocol (contract/tinkerglass-control.proto) on the two
-// control interfaces of the tinkerglass USB mode, served on the goggles by core.link. One client
-// for any byte pipe; `openInterface` gives one over the WebUSB API (navigator.usb in the browser),
-// which also opens the video interface for PC Display.
+// The control link: tinkerglass' control protocol (contract/tinkerglass-control.proto), served on
+// the goggles by core.link: on the two control interfaces of the tinkerglass USB mode, or by the
+// host's own `tinkerglass_link --stdio` over ADB (adblink.ts). One client for any byte pipe;
+// `openInterface` gives one over the WebUSB API (navigator.usb in the browser), which also opens
+// the video interface for PC Display.
 //
 // The messages, their types and the enums are ts-proto's code (./gen, `./tg dev proto`), exported
 // from here; the host tests run them against core.link's nanopb code (device/core/link/test).
 import { device as contract } from "./contract.ts";
 import {
   ClientMessage, Code, PowerAction, Protocol, ServerMessage,
-  type Capability, type Config, type ConfigSet, type Event, type FileData, type Launch, type Launched,
+  type Config, type ConfigSet, type Event, type FileData, type Launch, type Launched,
   type ModSchema, type Mount, type Request, type Response, type Role, type Setting, type Status, type Topic, type Welcome,
 } from "./gen/tinkerglass-control.ts";
 
@@ -19,9 +20,9 @@ export const FRAME_MAGIC = 0x54;          // 'T'
 export const FRAME_VERSION = 1;
 export const FRAME_HEADER = 8;
 export const PAYLOAD_MAX = contract.limits.link_payload_max;
-/** The protocol this client speaks; goggles that answer with an older one need an update first
- *  (over ADB: the link refuses them, see OutdatedGoggles). */
-export const PROTOCOL = Protocol.V2;
+/** The protocol this client speaks: the schema's highest. It talks only to a server of the same
+ *  one; goggles that answer with an older one need an update first (OutdatedGoggles). */
+export const PROTOCOL = Math.max(...Object.values(Protocol)) as Protocol;
 /** bytes per ReadFile/WriteFile piece (the server's limit) */
 export const FILE_CHUNK = 12 * 1024;
 
@@ -130,9 +131,6 @@ export class ControlLink {
 
   readonly pipe: Pipe;
   constructor(pipe: Pipe) { this.pipe = pipe; }
-
-  /** Is this request known to the server (its Welcome lists the capability)? */
-  can(capability: Capability) { return !!this.welcome?.capabilities.includes(capability); }
 
   /** Events of the subscribed topics, and a closing/lost notice; returns the unsubscribe. */
   onEvent(fn: (e: LinkEvent) => void): () => void {

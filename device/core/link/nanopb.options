@@ -1,7 +1,6 @@
 # Fixed sizes for the control protocol (contract/tinkerglass-control.proto): no callbacks, no heap.
 tinkerglass.control.v1.Hello.client max_size:64
 tinkerglass.control.v1.Welcome.version max_size:48
-tinkerglass.control.v1.Welcome.capabilities max_count:8
 tinkerglass.control.v1.Response.message max_size:200
 tinkerglass.control.v1.Launch.entry max_size:64
 tinkerglass.control.v1.Launch.args max_count:12 max_size:64
@@ -24,7 +23,7 @@ tinkerglass.control.v1.WriteFile.path max_size:256
 tinkerglass.control.v1.WriteFile.data max_size:12288
 tinkerglass.control.v1.Subscribe.topics max_count:8
 tinkerglass.control.v1.ConfigChanged.mod max_size:64
-tinkerglass.control.v1.Closing.reason max_size:64
+tinkerglass.control.v1.Closing.reason max_size:200
 tinkerglass.control.v1.GetSchema.mod max_size:64
 tinkerglass.control.v1.ModSchema.mod max_size:64
 tinkerglass.control.v1.ModSchema.name max_size:64

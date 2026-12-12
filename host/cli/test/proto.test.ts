@@ -6,7 +6,8 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writ
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkModProtos, CONTROL, SCHEMAS, generatedFiles, generateProtoTs, protoHash, protoStatus } from "../src/genproto.ts";
+import { checkModProtos, checkProtocolBump, CONTROL, SCHEMAS, generatedFiles, generateProtoTs, protoHash, protocolBumpProblem, protocolOf, protoStatus } from "../src/genproto.ts";
+import { PROTOCOL } from "../../core/src/link.ts";
 import { tmpDir } from "../../leftovers.ts";
 import { validateManifest } from "../../core/src/mod/manifest.ts";
 
@@ -147,4 +148,23 @@ test("standalone mod protobuf paths cannot escape the checkout", () => {
     const invalid = { ...manifest, build: { ...manifest.build, protos: [{ ...manifest.build.protos[0], ...patch }] } };
     assert.throws(() => validateManifest(invalid), /build[./]protos/);
   }
+});
+
+test("the protocol bump: a changed schema needs a higher Protocol, a changed comment does not", () => {
+  const v1 = "// the schema\nenum Protocol {\n  PROTOCOL_UNSPECIFIED = 0;\n  PROTOCOL_V1 = 1;  // released\n}\nmessage Status { string version = 1; }\n";
+  assert.equal(protocolOf(v1), 1);
+  assert.equal(protocolBumpProblem(v1, v1, "v0.3.0"), null, "unchanged");
+  assert.equal(protocolBumpProblem(v1, v1.replace("// released", "// reworded").replace("the schema", "the schema, typed"), "v0.3.0"), null, "comments only");
+  const changed = v1.replace("string version = 1;", "string version = 1; uint32 apps = 2;");
+  assert.match(protocolBumpProblem(v1, changed, "v0.3.0") ?? "", /changed since v0\.3\.0, but its protocol is still 1: add PROTOCOL_V2 = 2/);
+  assert.equal(protocolBumpProblem(v1, changed.replace("PROTOCOL_V1 = 1;", "PROTOCOL_V1 = 1; PROTOCOL_V2 = 2;"), "v0.3.0"), null, "bumped");
+});
+
+test("the protocol of the schema is the one client and server speak, checked against the last release", () => {
+  const proto = readFileSync(join(REPO, CONTROL.proto), "utf8");
+  assert.equal(PROTOCOL, protocolOf(proto), "link.ts's PROTOCOL is the schema's highest Protocol value");
+  const r = checkProtocolBump(REPO);
+  // a shallow clone has no tag: said, not hidden (CI fetches the tags; there a missing tag fails)
+  if (r.skipped) { console.log(`note: ${r.message}`); return; }
+  assert.ok(r.ok, r.message);
 });

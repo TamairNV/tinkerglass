@@ -28,6 +28,8 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # the release tags, for the protocol bump check
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -38,6 +40,10 @@ jobs:
         run: |
           ./tg dev proto --ts-only
           git diff --exit-code host/core/src/gen
+      # client and server talk only with equal protocols: a schema changed since the last release
+      # needs a new one (fails here without the tags, never skips)
+      - name: The control schema changed only with a new protocol
+        run: ./tg dev proto --check-bump
       # the PR's head commit: the checkout is a merge commit; other builds get dev-<commit> by default
       - name: Version suffix of a pull request build
         if: github.event_name == 'pull_request'

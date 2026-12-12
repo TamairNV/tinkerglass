@@ -8,7 +8,7 @@ import "./devtest.ts";
 import "./mod-proxy.ts";
 import "./mod-proxy-admin.ts";
 import "./ui.ts";
-import { generateModProto, generateProto, generateProtoTs } from "./genproto.ts";
+import { checkProtocolBump, generateModProto, generateProto, generateProtoTs } from "./genproto.ts";
 import { VALIDATORS_PATH, writeValidators } from "./genschema.ts";
 import { alias, commands, DEV, MOD, register, ROOT, type Args, type Out } from "./registry.ts";
 import "./web.ts";
@@ -52,11 +52,16 @@ register(`${DEV}build`, {
 });
 
 register(`${DEV}proto`, {
-  summary: "regenerate the control link protobuf code; --ts-only generates only the host TypeScript",
-  usage: "tg dev proto [--ts-only]",
+  summary: "regenerate the control link protobuf code; --ts-only generates only the host TypeScript; --check-bump: fail when the schema changed since the last release (v* tag) without a new protocol",
+  usage: "tg dev proto [--ts-only | --check-bump]",
   run: async (a, out) => {
     for (const flag of a.flags.keys())
-      if (!["ts-only", "json"].includes(flag)) throw new Error(`unknown proto option --${flag}`);
+      if (!["ts-only", "check-bump", "json"].includes(flag)) throw new Error(`unknown proto option --${flag}`);
+    if (a.flags.has("check-bump")) {
+      const r = checkProtocolBump(ROOT);
+      out(r.skipped ? `note: ${r.message}` : r.ok ? r.message : `error: ${r.message}`, r);
+      return r.ok ? 0 : 1;
+    }
     const changed = a.flags.has("ts-only") ? generateProtoTs(ROOT) : generateProto(ROOT);
     out(changed.length ? changed.map((c) => `updated ${c}`).join("\n") : "up to date", { ok: true, changed });
     return 0;

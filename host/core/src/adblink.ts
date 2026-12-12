@@ -21,14 +21,17 @@ export function serverOf(bundle: Bundle): Server {
 /** Where a server lives on the goggles: one folder per build, so hosts of other versions keep theirs. */
 export const serverPath = (sha256: string) => `${device.paths.tmp}/host-${sha256.slice(0, 16)}/tinkerglass_link`;
 
-/** Push the server if this build is not there yet (under another name first, so an upload that was
- *  cut off is never run), start it and say hello. The server empties the temp folder of an earlier
- *  boot when it starts (tgc_tmp_dir), keeping itself: so nothing else of ours is written there
- *  before it runs. */
+/** Push the server unless this build is there intact (under another name first, so an upload that
+ *  was cut off is never run), start it and say hello. The server empties the temp folder of an
+ *  earlier boot when it starts (tgc_tmp_dir), keeping itself: so nothing else of ours is written
+ *  there before it runs. */
 export async function connectAdb(dev: Device, server: Server, role: Role, client: string): Promise<ControlLink> {
   if (!dev.exec) throw new Error(`${dev.label}: cannot run a program with pipes`);
   const bin = serverPath(server.sha256);
-  if ((await dev.sh(`[ -x ${shq(bin)} ]`)).code !== 0) {
+  // checked, not just found: a damaged copy (a full disk, someone's test) would fail every read
+  // until the next boot empties the folder
+  const have = (await dev.sh(`[ -x ${shq(bin)} ] && sha256sum ${shq(bin)}`)).out.trim().split(/\s+/)[0];
+  if (have !== server.sha256) {
     const part = `${bin}.${[...crypto.getRandomValues(new Uint8Array(4))].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
     await dev.push(part, server.data, 0o755);
     await shOk(dev, `mv -f ${shq(part)} ${shq(bin)}`);

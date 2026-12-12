@@ -44,7 +44,8 @@ manifests, plans an install and transfers an extracted staging tree with a line-
   run/                                  cleared on every start: health, breadcrumb, session, leases
   run/hub/                              the hub's socket and lock; imu_on (kept until a stop
                                        of the MCU attitude stream is confirmed)
-  uploads/<uuid>/                       one install's upload, separate from older hosts' stage/
+  uploads/<uuid>/                       one install's upload
+/data/local/tmp/tinkerglass/            temp folder (`paths.tmp`), emptied once per boot (below)
 /cache/upgrade_test/                    derived state, re-planted by every boot start:
   upgrade_info                          upgrade_tag:client_saved_cmd_size + its value
   UP_INFO_BLK_UP_TEST_SAVED_CMD         the fixed command line init gets
@@ -77,7 +78,18 @@ power-on; on another 01.00.1600 unit the labels survived, cause unknown). There 
 not open its own tree and every boot start ended in the stock UI. A commit moves such a tree over (config,
 data, state, log) and removes it. Libraries keep the default `/vendor` label (`vendor_file`),
 which `dji_services` may map and execute. Labels are set on our own files at install time; no
-policy or `file_contexts` file is edited. Nothing in the runtime uses `/data/local/tmp`; only the host runs a copy of a leftover `tgd` there (`tinkerglass-tgd.<hex>`) to uninstall it, and every uninstall removes `/data/local/tmp/tinkerglass*` (such copies, and the `tinkerglass-dev` dir of earlier dev tools).
+policy or `file_contexts` file is edited.
+
+The temp folder `/data/local/tmp/tinkerglass` holds what the ADB shell runs from outside
+`/vendor`: a host's control server (`host-<sha16>/tinkerglass_link`, one folder per build, pushed
+only when missing) and `tgd`'s copy of itself for an uninstall (`tgd.<pid>`). One accessor,
+`tgc_tmp_dir`, owns it: the first call after a boot (a `.boot` marker with the kernel's boot id,
+under a `flock`) empties it, keeping the running program's own file. Rule: a host starts its
+server before it writes anything else there, so that cleanup never removes a file in use. Only an
+uninstall with `--purge` removes the folder. The session never uses it (`dji_services` may not
+write `/data/local/tmp`). The host still runs a copy of a leftover `tgd` from
+`/data/local/tmp/tinkerglass-tgd.<hex>` to uninstall it, and every uninstall removes
+`/data/local/tmp/tinkerglass-*` (such copies, and the `tinkerglass-dev` dir of earlier dev tools).
 
 ## Processes and SELinux domains
 
@@ -389,12 +401,31 @@ regenerates both, while `./tg dev proto --ts-only` regenerates only TypeScript u
 CI checks the generated TypeScript against the committed files. It is what a client uses
 for everything a user sees or changes; ADB stays for what needs a root shell.
 
-Versions: `Welcome.protocol` is the server's protocol (`PROTOCOL_V1` in 0.1.1 to 0.2.0, now V2:
-tgd's status and the disk usage typed instead of as text, the session's mode and health only in
-tgd's status). A client that needs a newer one than the goggles answer with does not use the
-link: the web app stays on ADB, which every version keeps on (also in the USB mode), and offers
-nothing but the update until a newer tinkerglass runs. So the protocol changes without compatibility code; only goggles have to be updatable, not
-old clients served.
+Two transports, the same frames and the same handler (events included):
+
+- **USB**: control 0 and 1 of the tinkerglass USB mode, while a session runs.
+- **ADB**: the host pushes its own bundle's `tinkerglass_link` to the temp folder (above) and runs
+  `tinkerglass_link --stdio` over an ADB shell without a terminal (WebADB's shell protocol v2 in
+  the web app, `adb shell -T` in `tg`; [adblink.ts](../host/core/src/adblink.ts)). It serves one
+  client on stdin and stdout, logs only to the tinkerglass log and exits when stdin closes. It
+  needs no session and works with nothing installed, a broken install or an older one (0.1.1 to
+  0.3.0 kept their data in `/data/vendor/tinkerglass`: it reads that tree when it is the only
+  one). Requests that need a session (`reload`, `power`, a `set_config` that applies) answer
+  `CODE_NO_UI` without one.
+
+Versions match exactly. `Welcome.protocol` is the server's protocol, the highest value of the
+`Protocol` enum (`PROTOCOL_V1` in 0.1.1 to 0.2.0, V2 from 0.3.0). A server answers a `Hello` with
+another protocol with its `Welcome`, then `Closing` with a reason, and serves nothing else. A
+client that gets an older protocol does not use the link: the web app stays on ADB and offers
+nothing but the update until a newer tinkerglass runs. A newer protocol is an error ("update the
+app"). Over ADB the server is the host's own, so the versions always match. The protocol changes
+without compatibility code: only goggles have to be updatable, not old clients served.
+
+Freeze rule: once a version with a protocol is released (a `v*` tag), its schema is frozen. Any
+change to the messages after that needs a new `Protocol` value. `Hello`, `Welcome` and `Closing`
+never change, so every version can say "update" to every other. `./tg dev proto --check-bump`
+compares the schema (comments and whitespace stripped) with the latest `v*` tag; CI runs it with
+the tags fetched and fails without them, locally it skips with a note.
 
 | Request | What it does |
 |---|---|
@@ -405,19 +436,19 @@ old clients served.
 | `disk_usage` | the mounted block devices and their space |
 | `reload` | a fresh UI with the mods (`run/reload.req`) |
 | `launch` | an app, as a tap in the menu starts it (below) |
-| `power` | reboot, or switch off as the power button does: the session does it, as for `tgd power` (`run/power.req`; it stops the apps, the hub and the link first, so the answer comes before the link closes; `CODE_NO_UI` when no session runs). No capability: older goggles answer `CODE_UNKNOWN_REQUEST` |
+| `power` | reboot, or switch off as the power button does: the session does it, as for `tgd power` (`run/power.req`; it stops the apps, the hub and the link first, so the answer comes before the link closes; `CODE_NO_UI` when no session runs) |
 
 A client may `Subscribe` to events: `status` (the session's run files or tgd's state changed) and
 `config` (a mod's settings changed, from any client or the goggles' menu). An event names what
 changed; the client asks for the new state. Each interface has its own event thread, so a client
-that stops reading holds up only its own events. The link exists only while a session runs: a
-client takes silence on control 0 as "the mods are not running".
+that stops reading holds up only its own events. The USB link exists only while a session runs:
+a client takes silence on control 0 as "the mods are not running".
 
 Events are not a heartbeat: they fire on a change, not repeatedly. The web app therefore reads the
 status again every 5 s while it is connected, and WebUSB's `disconnect` event covers a pulled cable
 at once. Two failed reads in a row (one is a hiccup) drop a control link that stopped answering and
-read the status over ADB, which also works when nothing runs: a session that was stopped or disabled
-elsewhere then shows as stopped, not as the last sighting. An ADB transport is reconnected first. If
+read the status over ADB (its server also works when nothing runs): a session that was stopped or
+disabled elsewhere then shows as stopped, not as the last sighting. An ADB transport is reconnected first. If
 neither answers, the connection is lost: the overview says so and offers Reconnect. The goggles
 coming back on USB, or that button, picks them up again — the link if the mods answer, else ADB.
 
@@ -427,13 +458,16 @@ every two seconds (`DUSS7F ... real_soc:97,bat_on_charge:0,...,temperature:250,.
 parses the tail of that log — there is no `/sys/class/power_supply` and no battery service on this
 build. Both the session's domain and the ADB shell may read the log (measured).
 
-What stays ADB: install, update, uninstall, start and stop, start at power-on, the kill switch,
-the support report, the root terminal and the remote
-screen. The web app connects ADB for such a step and releases it right after; `tg` always uses
-ADB (on Windows, libusb would open every interface of the goggles, the control interfaces too).
-The web app reboots or switches off over the link only (older goggles answer
-`CODE_UNKNOWN_REQUEST`); `tg reboot` and `tg shutdown` ask the same session through ADB's
-`tgd power` until `tg` speaks the control protocol too (#42).
+What stays ADB's shell (`tgd <command>` and its JSON): install, update, uninstall, start and stop,
+start at power-on, the kill switch, the support report, the root terminal and the remote screen.
+The web app holds one transport at a time (ya-webadb takes the whole USB device): for such a step
+it closes the link, connects ADB, and afterwards opens the link again if the mods run in the
+tinkerglass USB mode; otherwise, and in developer mode, it stays on ADB and reads through its
+server there. `tg` always uses ADB (on Windows, libusb would open every interface of the goggles,
+the control interfaces too): `status`, `config`, `network`, `logs` (not `-f`) and the goggles'
+part of `doctor` go through its server, so they need this tree's build (cached, built quietly
+when needed) or `--bundle`/`--pr`. `tg reboot` and `tg shutdown` still ask the session through
+`tgd power`.
 Head tracking is not part of the control link: PC Display's poses travel with its video, on the
 video interface, where they are produced and used.
 
@@ -702,9 +736,11 @@ One primary action per screen ([routes/app](../host/web/src/routes/app/+page.sve
    restart all go over it; settings changed on the goggles or by another client show up through
    its events). Otherwise ADB: enabling it over DUML asks about an untested firmware first; the
    goggles re-enumerate and the app picks them up (polled twice a second). Only when the browser
-   needs a fresh permission for the ADB device does it ask for a second click. With the link in
-   use, a step that needs ADB (install, stop, start, power-on start, the report, developer mode)
-   connects it, and the app releases it afterwards and opens the link again.
+   needs a fresh permission for the ADB device does it ask for a second click. Over ADB the app
+   runs its own server there (above), so the same requests work. With the link in use, a step
+   that needs ADB (install, stop, start, power-on start, the report, developer mode) closes the
+   link and connects ADB; afterwards the app releases ADB and opens the link again when the mods
+   run in the tinkerglass mode. Never both at once.
 2. **Install.** The mods as cards, the bundle's defaults ticked; Install (on `/vendor`, starts the
    mods now; always the primary action) or "Just try it" (RAM until the goggles restart; over an
    installed version only on previews). Boot start

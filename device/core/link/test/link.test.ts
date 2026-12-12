@@ -613,6 +613,21 @@ describe("core.link --stdio (the host's server over ADB)", { timeout: 60_000 }, 
     assert.equal(s.p.exitCode, 0);
   });
 
+  test("a pipe has no transfers: several messages in one write are each answered", async () => {
+    const s = startStdio(makeRoot());
+    const read = messages(s.pipe);
+    const req = (id: number) => frame(ClientMessage.encode({ body: { $case: "request", value: { id, body: { $case: "diskUsage", value: {} } } } }).finish());
+    const all = [hello(PROTOCOL, "tg test"), req(1), req(2)];
+    const one = new Uint8Array(all.reduce((n, f) => n + f.length, 0));
+    all.reduce((at, f) => (one.set(f, at), at + f.length), 0);
+    await s.pipe.send(one);
+    assert.equal((await read())?.$case, "welcome");
+    const ids = [await read(), await read()].map((m) => (m?.$case === "response" ? m.value.id : -1));
+    assert.deepEqual(ids, [1, 2]);
+    await s.pipe.close();
+    await exited(s.p);
+  });
+
   test("the temp folder is emptied once per boot by the first of our programs, which keeps itself", async () => {
     const r = makeRoot();
     const tmp = join(r.dir, "data/local/tmp/tinkerglass"), own = join(tmp, "host-0123456789abcdef");

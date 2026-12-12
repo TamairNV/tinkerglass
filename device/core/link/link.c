@@ -678,18 +678,20 @@ static uint32_t le32(const uint8_t *b) { return b[0] | b[1] << 8 | b[2] << 16 | 
 enum { FRAME_OK = 0, FRAME_BAD = 1, FRAME_IO = -1 };
 
 /* One message: reads until the header's length is complete (a transfer may arrive in pieces).
- * FRAME_BAD: not ours (dropped; the next transfer starts fresh). */
+ * FRAME_BAD: not ours (dropped; the next transfer starts fresh). A pipe has no transfers: there
+ * it reads exactly the header, then exactly the payload, so the next message stays in the pipe. */
 static int read_frame(const iface *f, uint8_t *buf, size_t *len) {
     int fd = f->out;
-    size_t have = 0;
+    size_t have = 0, want = f->fifo ? FRAME_HDR : BUF_CAP;
     for (;;) {
         if (have >= 1 && buf[0] != FRAME_MAGIC) return FRAME_BAD;
         if (have >= FRAME_HDR) {
             uint32_t n = le32(buf + 4);
             if (buf[1] != FRAME_VERSION || (buf[2] | buf[3]) || n > PAYLOAD_MAX) return FRAME_BAD;
             if (have >= FRAME_HDR + n) { *len = n; return FRAME_OK; }
+            if (f->fifo) want = FRAME_HDR + n;
         }
-        ssize_t r = read(fd, buf + have, BUF_CAP - have);
+        ssize_t r = read(fd, buf + have, want - have);
         if (r < 0 && errno == EINTR && !g_term) continue;
         if (r < 0) return FRAME_IO;
         if (r == 0) {

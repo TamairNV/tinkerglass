@@ -79,7 +79,7 @@
     When enabling ADB, also try unknown DJI command ids (only for untested firmware; their effect is unknown)
   </label>
 
-  {#if app.link}
+  {#if app.g && app.status?.session.running}
     <div class="power">
       <div class="row between">
         <div class="stack tight">

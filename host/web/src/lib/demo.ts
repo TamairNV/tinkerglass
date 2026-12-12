@@ -1,10 +1,10 @@
 // Made-up state for looking at every screen without goggles (screenshots, design work).
 // Loaded only by the dev server (`./tg web`, `?demo=<name>` on /app/); builds strip it.
 import { firmwareInfo } from "#core/contract.ts";
-import { SessionMode } from "#core/link.ts";
+import { SessionMode, type ControlLink } from "#core/link.ts";
 import type { TgdStatus } from "#core/tgd.ts";
 import { app } from "./app.svelte.ts";
-import { AdbGoggles } from "#core/goggles.ts";
+import { LinkGoggles } from "#core/goggles.ts";
 import { connection } from "./connection.svelte.ts";
 import { timeline } from "./progress.ts";
 import type { WebAdbDevice } from "./webadb.ts";
@@ -23,12 +23,25 @@ Filesystem              1K-blocks    Used Available Use% Mounted on
 
 const fakeDev = {
   label: "USB demo",
-  sh: async (cmd: string) => ({ out: cmd.includes("/proc/meminfo") ? SYSINFO : "", code: 0 }),
+  sh: async () => ({ out: "", code: 0 }),
   push: async () => {},
   pull: async () => new Uint8Array(),
   close: async () => {},
   reconnect: async () => {},
 } as unknown as WebAdbDevice;
+
+// the goggles' server: memory, storage, no files, no settings
+const [MEMINFO, DF] = SYSINFO.split("@@df\n");
+const fakeLink = {
+  readWhole: async (path: string) => (path === "/proc/meminfo" ? new TextEncoder().encode(MEMINFO) : null),
+  readFile: async () => ({ exists: false, offset: 0, data: new Uint8Array() }),
+  diskUsage: async () => DF.trim().split("\n").slice(1).map((l) => {
+    const [device, total, used, avail, , path] = l.split(/\s+/);
+    return { device, path, totalKb: Number(total), usedKb: Number(used), availKb: Number(avail) };
+  }),
+  getConfig: async () => ({ mods: [] }),
+  close: async () => {},
+} as unknown as ControlLink;
 
 function status(p: Partial<TgdStatus> = {}, running = true, healthy = true): TgdStatus {
   const mods = (app.bundle?.meta.mods ?? []).filter((m) => m.manifest.default || m.manifest.id.startsWith("core."))
@@ -52,7 +65,7 @@ export async function demo(name: string) {
   const fw = name.includes("untested") ? firmwareInfo("01.00.1500") : firmwareInfo("01.00.1600");
   const connect = () => {
     app.dev = fakeDev;
-    app.g = new AdbGoggles(fakeDev);
+    app.g = new LinkGoggles(fakeLink, "adb");
     app.fw = fw;
     connection.fw = fw;
     connection.connected = true;

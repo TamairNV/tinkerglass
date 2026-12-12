@@ -4,9 +4,10 @@
 import { Adb, AdbDaemonTransport } from "@yume-chan/adb";
 import AdbWebCredentialStore from "@yume-chan/adb-credential-web";
 import { AdbDaemonWebUsbDevice, AdbDaemonWebUsbDeviceManager, type AdbDaemonWebUsbConnection } from "@yume-chan/adb-daemon-webusb";
-import { ReadableStream } from "@yume-chan/stream-extra";
+import { ReadableStream, WritableStream } from "@yume-chan/stream-extra";
 import { device as contract, type FirmwareInfo } from "#core/contract.ts";
 import { parseRc, sleep, wrapRc, type Device, type ShellResult } from "#core/device.ts";
+import type { Pipe } from "#core/link.ts";
 import { connected } from "#core/selinux.ts";
 
 const filters = [{ vendorId: contract.usb.vid }];
@@ -112,6 +113,28 @@ export class WebAdbDevice implements Device {
 
   async sh(cmd: string): Promise<ShellResult> {
     return parseRc(await this.adb.subprocess.noneProtocol.spawnWaitText(wrapRc(cmd)));
+  }
+
+  /** The shell protocol (v2) in raw mode: separate stdin, stdout and stderr, no terminal, bytes as
+   *  they are, and stdin can be closed. The goggles' adbd has it (the Developer terminal uses it). */
+  async exec(cmd: string): Promise<Pipe> {
+    const sp = this.adb.subprocess.shellProtocol;
+    if (!sp) throw new Error("the goggles' ADB has no shell protocol (v2)");
+    const p = await sp.spawn(cmd);
+    const out = p.stdout.getReader(), stdin = p.stdin.getWriter();
+    let err = "";
+    // read stderr all along: unread, it would hold up stdout (both arrive on one ADB socket)
+    void p.stderr.pipeTo(new WritableStream<Uint8Array>({ write: (c) => { err = (err + new TextDecoder().decode(c)).slice(-400); } })).catch(() => {});
+    const ended = (why: string) => new Error(`the goggles' server ended (${why})${err.trim() ? `: ${err.trim()}` : ""}`);
+    return {
+      send: async (d) => { await stdin.write(d); },
+      async recv() {
+        const r = await out.read().catch((e: unknown) => { throw ended(e instanceof Error ? e.message : String(e)); });
+        if (r.done) throw ended(`exit ${await p.exited.catch(() => "?")}`);
+        return r.value;
+      },
+      async close() { await p.kill(); },
+    };
   }
 
   async push(path: string, data: Uint8Array, mode = 0o644): Promise<void> {

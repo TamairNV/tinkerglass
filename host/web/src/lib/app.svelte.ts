@@ -1,12 +1,14 @@
 // App state: one connection, one flow. Screens read from `app`, actions are
 // methods. Everything device-related goes through the host core.
 //
-// Two ways to the goggles: the control link (control 0 of the tinkerglass USB mode, served by
-// core.link while the mods run) for everything a user sees and changes, and ADB for installs,
-// start and stop, start at power-on, the kill switch and the developer tools. Connect uses the
-// link when the goggles are in the tinkerglass mode and the mods run; ADB is then connected
-// only for such an operation and released right after (an adb server on the PC only matters
-// during those). Without the link (stock USB mode, a RAM try, mods stopped) ADB does it all.
+// Two ways to the goggles, one at a time, both speaking the control protocol for everything a
+// user sees and changes: the control link (control 0 of the tinkerglass USB mode, served by
+// core.link while the mods run), or ADB, where the page starts its bundle's own server
+// (`tinkerglass_link --stdio`) and keeps ADB's shell for installs, start and stop, start at
+// power-on, the kill switch and the developer tools. Connect uses the link when the goggles are
+// in the tinkerglass mode and the mods run; a step that needs ADB closes the link, connects ADB
+// and goes back to the link afterwards. Never both at once: ya-webadb takes the whole USB device.
+// Without the link (stock USB mode, a RAM try, mods stopped, developer mode) ADB does it all.
 import { asset } from "$app/paths";
 import { bootStartState, type BootStartState } from "#core/bootstart.ts";
 import { readBundle, sha256Hex, type Bundle } from "#core/bundle.ts";
@@ -14,8 +16,9 @@ import { firmwareFromBuild, firmwareInfo, type FirmwareInfo } from "#core/contra
 import { sleep, type Device } from "#core/device.ts";
 import { tgd, isHealthy, suspect, type TgdStatus } from "#core/tgd.ts";
 import { enterUsbMode, install, maybeEnterUsbMode, reloadSession, setBootStart, setSafeMode, startSession, uninstall, type SessionOpts, type SessionResult } from "#core/install.ts";
-import { AdbGoggles, LinkGoggles, dataPath, type Goggles } from "#core/goggles.ts";
-import { Capability, OutdatedGoggles, Role, Topic, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
+import { connectAdb, serverOf } from "#core/adblink.ts";
+import { LinkGoggles, dataPath } from "#core/goggles.ts";
+import { OutdatedGoggles, Role, Topic, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
 import { isCore } from "#core/mod/manifest.ts";
 import { detectLegacy, type LegacyInstall } from "#core/legacy.ts";
 import { defaultSelection, downgradeFor, updateFor, type Update } from "#core/plan.ts";
@@ -26,7 +29,7 @@ import { connection } from "./connection.svelte.ts";
 import { timeline, type Timeline } from "./progress.ts";
 import { BUNDLE_PATH, BUNDLE_SHA256, PREVIEW_PR, SOURCE } from "./site.ts";
 import { BUSY_LOCK } from "./update.svelte.ts";
-import { WebAdbDevice, grantedAdbDevice, sameUsbDevice } from "./webadb.ts";
+import { WebAdbDevice, grantedAdbDevice } from "./webadb.ts";
 
 export type Screen = "start" | "connecting" | "install" | "working" | "overview";
 /** where a connect is: enabling ADB over DUML, waiting for the goggles to come back, reading */
@@ -52,8 +55,7 @@ class App {
   /** the user disconnected this page (the start screen says what that did and didn't do) */
   disconnected = $state(false);
   stage = $state<ConnectStage>("usb");
-  /** ADB, while connected (always without the control link; with it only during an operation
-   *  that needs ADB, or in developer mode) */
+  /** ADB, while connected without the control link (never with it) */
   dev = $state<WebAdbDevice | null>(null);
   /** the control link on control 0, while the mods run in the tinkerglass USB mode */
   link = $state<ControlLink | null>(null);
@@ -62,8 +64,8 @@ class App {
   outdated = $state<{ version: string; protocol: number } | null>(null);
   /** the goggles' USBDevice (the link, ADB and PC Display's video interface share it) */
   usb = $state<USBDevice | null>(null);
-  /** status, settings, files, logs: over the link when there is one, else over ADB */
-  g = $state<Goggles | null>(null);
+  /** status, settings, files, logs: over the link, or over ADB through the page's own server */
+  g = $state<LinkGoggles | null>(null);
   /** counts settings changes from anywhere (the goggles' menu, another client): cards re-read */
   configTick = $state(0);
   fw = $state<FirmwareInfo | null>(null);
@@ -102,6 +104,8 @@ class App {
   private healthFails = 0;
   /** restore() is picking the goggles up: findLink waits, no two hellos on one interface */
   private restoring = false;
+  /** the server over ADB, started once per ADB connection (it ends with the connection) */
+  private adbG: { dev: WebAdbDevice; p: Promise<LinkGoggles> } | null = null;
 
   constructor() {
     // WebUSB says when the cable goes: an ADB-only connection (or one whose transport died
@@ -139,13 +143,12 @@ class App {
   }
   get bootState(): BootStartState { return bootStartState(this.status, !!this.fw?.bootStart); }
 
-  /** Developer mode keeps ADB connected (the terminal and the remote screen use it). */
+  /** Developer mode stays on ADB (the terminal and the remote screen use it). */
   setDevMode(on: boolean) {
     this.devMode = on;
     store("tg.dev", on);
-    if (!this.usb || !this.link && !this.dev) return;
-    if (on && !this.dev) void WebAdbDevice.connect(false, this.usb).then((d) => { this.dev = d; }, (e) => { this.error = String(e?.message ?? e); });
-    else if (!on && this.dev && this.link) void this.releaseAdb();
+    // on: from the link to ADB; off: back to the link, if it can take over
+    if (on ? this.link : this.dev) void this.guard(on ? "Connecting ADB" : "Releasing ADB", () => this.withAdb(async () => {}));
   }
 
   /** Sessions run as at boot, exactly as from ./tg (same core code). */
@@ -226,50 +229,88 @@ class App {
   }
 
   /** Hello on control 0, then the status and settings events. Throws when nothing answers
-   *  (the mods are not running). */
+   *  (the mods are not running). ADB is let go first: one transport at a time. */
   private async openLink(d: USBDevice) {
+    await this.closeAdb();
     let link: ControlLink;
     try {
-      link = await connectControl(d, 0, Role.WEB_APP, `tinkerglass web app ${SOURCE}`);
+      link = await connectControl(d, 0, Role.WEB_APP, CLIENT);
     } catch (e) {
       if (e instanceof OutdatedGoggles) this.outdated = { version: e.version, protocol: e.protocol };
       throw e;
     }
     this.outdated = null;
-    this.discardOtherAdb(d);
     this.usb = d;
     this.link = link;
-    this.g = new LinkGoggles(link);
+    this.g = new LinkGoggles(link, "usb");
     connection.enforcing = null;   // the mods run: permissive
     link.onEvent((e) => this.onLinkEvent(link, e));
-    if (link.can(Capability.EVENTS)) await link.subscribe([Topic.STATUS, Topic.CONFIG]);
+    await link.subscribe([Topic.STATUS, Topic.CONFIG]);
     this.log(`control link: tinkerglass ${link.welcome?.version ?? "?"} on control 0`);
   }
 
   private onLinkEvent(link: ControlLink, e: LinkEvent) {
-    if (link !== this.link) return;
+    const g = this.g;
+    if (link !== g?.link) return;
     if (e.$case === "status") void this.refresh().catch(() => {});
     else if (e.$case === "config") this.configTick++;
-    else this.linkGone();
+    else if (g.via === "usb") this.linkGone();
+    else this.dropServer();
   }
 
   /** The link ended: the session stopped (or is restarting). Shown as stopped; while nothing
    *  else runs, look for a new session every two seconds. */
   private linkGone() {
-    void this.link?.close().catch(() => {});
-    this.link = null;
-    this.discardOtherAdb(this.usb);
-    this.g = this.dev ? new AdbGoggles(this.dev) : null;
-    if (this.status && !this.dev) this.status = { ...this.status, session: { running: false, info: null, health: null } };
+    void this.closeLink();
+    if (this.status) this.status = { ...this.status, session: { running: false, info: null, health: null } };
     void this.findLink();
   }
 
-  private discardOtherAdb(usb: USBDevice | null) {
+  private async closeLink() {
+    const link = this.link;
+    this.link = null;
+    if (this.g?.via === "usb") this.g = null;
+    await link?.close().catch(() => {});
+  }
+
+  /** Status, settings and files over ADB: the page's bundle's server on the goggles, pushed and
+   *  started once per ADB connection. */
+  private overAdb(dev: WebAdbDevice): Promise<LinkGoggles> {
+    if (this.adbG?.dev === dev) return this.adbG.p;
+    const mine = { dev } as { dev: WebAdbDevice; p: Promise<LinkGoggles> };
+    mine.p = (async () => {
+      const link = await connectAdb(dev, serverOf(await this.loadBundle()), Role.WEB_APP, CLIENT);
+      if (this.dev !== dev || this.adbG !== mine) {
+        await link.close().catch(() => {});
+        throw new Error("ADB was let go while its server started");
+      }
+      link.onEvent((e) => this.onLinkEvent(link, e));
+      await link.subscribe([Topic.STATUS, Topic.CONFIG]);
+      return (this.g = new LinkGoggles(link, "adb"));
+    })();
+    this.adbG = mine;
+    mine.p.catch(() => { if (this.adbG === mine) this.adbG = null; });
+    return mine.p;
+  }
+
+  private async adbStatus(dev: WebAdbDevice) {
+    return (await this.overAdb(dev)).status();
+  }
+
+  /** Stop the server over ADB (the next read starts a new one). */
+  private dropServer() {
+    const a = this.adbG;
+    this.adbG = null;
+    if (this.g?.via === "adb") this.g = null;
+    void a?.p.then((g) => g.link.close(), () => {}).catch(() => {});
+  }
+
+  /** Let go of ADB and its server. */
+  private async closeAdb() {
     const dev = this.dev;
-    if (dev && (!usb || !sameUsbDevice(dev.usb, usb))) {
-      this.dev = null;
-      void dev.close();
-    }
+    this.dropServer();
+    this.dev = null;
+    await dev?.close().catch(() => {});
   }
 
   private finding = false;
@@ -286,6 +327,7 @@ class App {
             this.linkTries = 0;
             break;
           } catch (e) {
+            await this.closeLink();
             // once: the log must say why the app is left without a way to the goggles
             if (this.linkTries++ === 0) this.log(`control link: ${e instanceof Error ? e.message : String(e)}; retrying while nothing else uses USB`);
           }
@@ -298,40 +340,42 @@ class App {
     }
   }
 
-  /** ADB for one operation. With the link in use, ADB is connected for it and released right
-   *  after (ya-webadb closes the whole USB device), then the link is opened again. */
+  /** ADB for one operation. With the link in use, the link is closed first and ADB connected
+   *  for the step; afterwards the link takes over again if it can (see backToLink). */
   private async withAdb<T>(fn: (dev: WebAdbDevice) => Promise<T>): Promise<T> {
-    const own = !this.dev;
-    if (own) {
+    if (!this.dev) {
+      await this.closeLink();
       this.log("connecting ADB for this step…");
-      const d = await WebAdbDevice.connect(false, this.usb ?? undefined);
-      if (!this.link) this.adopt(d);
-      else this.dev = d;
+      this.adopt(await WebAdbDevice.connect(false, this.usb ?? undefined));
     }
     try {
       return await fn(this.dev!);
     } finally {
-      // also when ADB was the only way in (the mods were stopped): in the tinkerglass mode the
-      // link takes over once the mods answer
-      if (this.usb && !this.devMode && !this.outdated && (own || !this.link)) {
-        if (await this.tinkerglassDevice()) await this.releaseAdb();
-        else if (!this.link && this.status?.usb?.active)
-          this.log("control link: the tinkerglass USB mode is active but no control interface is granted; staying on ADB");
-      }
+      await this.backToLink(true);
+      // staying on ADB: settings and files go through its server
+      if (this.dev && !this.g) await this.overAdb(this.dev).catch(() => {});
     }
+  }
+
+  /** From ADB back to the link, if the link can take over: the tinkerglass USB mode with the
+   *  mods running, a control interface granted, and nothing that keeps ADB (developer mode, an
+   *  install that speaks an older protocol). */
+  private async backToLink(say: boolean) {
+    const s = this.status;
+    if (!this.dev || !this.usb || this.devMode || this.outdated || !s?.session.running || !s.usb?.active) return;
+    if (await this.tinkerglassDevice()) await this.releaseAdb();
+    else if (say) this.log("control link: the tinkerglass USB mode is active but no control interface is granted; staying on ADB");
   }
 
   /** Let go of ADB and use the link again (now, or once the mods run). */
   private async releaseAdb() {
-    await this.dev?.close().catch(() => {});
-    this.dev = null;
-    this.link = null;
-    this.g = null;
+    await this.closeAdb();
     if (!this.usb) return;
     try {
       await this.openLink(this.usb);
       this.status = await this.g!.status();
     } catch (e) {
+      await this.closeLink();
       this.log(`control link: ${e instanceof Error ? e.message : String(e)}; retrying while the page is open`);
       if (this.status) this.status = { ...this.status, session: { running: false, info: null, health: null } };
       void this.findLink();
@@ -396,9 +440,7 @@ class App {
       // also a link without a status: left open, its interfaces stay claimed and the next
       // Connect hangs on them
       this.log(`control link: ${e instanceof Error ? e.message : String(e)}; using ADB`);
-      await this.link?.close().catch(() => {});
-      this.link = null;
-      this.g = null;
+      await this.closeLink();
       return false;
     }
     connection.connected = true;
@@ -421,7 +463,6 @@ class App {
 
   private async afterConnect() {
     const dev = this.dev!;
-    this.g = new AdbGoggles(dev);
     this.usb = dev.usb;
     this.stage = "reading";
     this.log(`connected (${dev.label})`);
@@ -429,9 +470,9 @@ class App {
     connection.connected = true;
     this.startHealth();
     if (!this.fw?.version) this.setFw(dev.firmware ?? null);
-    this.status = await this.g.status();
     // independent reads, at once (one ADB connection carries several shells)
-    const [legacy] = await Promise.all([detectLegacy(dev), this.loadBundle()]);
+    const [status, legacy] = await Promise.all([this.adbStatus(dev), detectLegacy(dev)]);
+    this.status = status;
     this.legacy = legacy;
     this.screen = this.status?.installed ? "overview" : "install";
   }
@@ -440,19 +481,19 @@ class App {
     if (this.link && this.g) { this.status = await this.g.status(); return; }
     const dev = this.dev;
     if (!dev) return;
-    try { this.status = await new AdbGoggles(dev).status(); } catch (e) {
-      try { if (await this.reopenAdb(dev)) this.status = await new AdbGoggles(dev).status(); } catch { throw e; }
+    try { this.status = await this.adbStatus(dev); } catch (e) {
+      try { if (await this.reopenAdb(dev)) this.status = await this.adbStatus(dev); } catch { throw e; }
     }
   };
 
   private async reopenAdb(dev: WebAdbDevice) {
     if (this.dev !== dev) return false;
+    if (this.adbG?.dev === dev) this.dropServer();   // it ends with the transport
     await dev.reconnect();
     if (this.dev !== dev) {
       await dev.close();
       return false;
     }
-    if (this.link) return false;
     this.usb = dev.usb;
     this.noteSelinux(dev);
     return true;
@@ -482,18 +523,23 @@ class App {
     if (!this.link && !this.dev) return;
     const ask = async () => {
       if (this.link && this.g) this.putStatus(await this.g.status());
-      else if (this.dev) this.putStatus(await new AdbGoggles(this.dev).status());
+      else if (this.dev) this.putStatus(await this.adbStatus(this.dev));
     };
-    try { await ask(); this.healthFails = 0; return; } catch { /* counted below */ }
+    try {
+      await ask();
+      this.healthFails = 0;
+      // on ADB while the mods run in the tinkerglass mode (started from the goggles' menu, at
+      // power-on): the link takes over
+      if (this.dev && !this.busy) await this.backToLink(false);
+      return;
+    } catch { /* counted below */ }
     if (++this.healthFails < 2) return;
     // A link that stopped answering is a session that stopped (mods stopped, crashed or
     // disabled elsewhere), or a dead transport. Drop it and let restore() try the link again,
     // then ADB, which can read the status also when nothing runs: the overview then shows the
     // stopped session instead of the last sighting. It says lost only if neither answers.
     if (this.link) {
-      await this.link.close().catch(() => {});
-      this.link = null;
-      this.g = null;
+      await this.closeLink();
       this.healthFails = 0;
       await this.restore();
       if (!this.link && !this.dev) this.markLost();
@@ -506,7 +552,7 @@ class App {
       try {
         if (await this.reopenAdb(dev)) { await ask(); this.healthFails = 0; }
         return;
-      } catch { if (this.dev !== dev || this.link) return; }
+      } catch { if (this.dev !== dev) return; }
     }
     this.markLost();
   }
@@ -546,19 +592,17 @@ class App {
           this.log("the control link is back");
           return;
         } catch { /* the mods are not running: ADB reads the status */
-          await this.link?.close().catch(() => {});
-          this.link = null;
-          this.g = null;
+          await this.closeLink();
         }
       }
       if (!(await grantedAdbDevice().catch(() => undefined))) return;
+      await this.closeAdb();
       this.adopt(await WebAdbDevice.connect(false));
       connection.connected = true;
-      this.status = await new AdbGoggles(this.dev!).status();
+      this.status = await this.adbStatus(this.dev!);
       this.lost = false;
       this.healthFails = 0;
       this.log("reconnected over ADB");
-      void this.findLink();
     } catch (e) {
       this.log(`reconnect: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -642,15 +686,15 @@ class App {
     }));
   };
 
-  /** Over the link: a UI reload of the running session (the goggles do it), then the health
-   *  check, watched through the status. */
-  private async reloadOverLink(): Promise<SessionResult> {
+  /** A UI reload of the running session, asked through the control protocol (the goggles do
+   *  it), then the health check, watched through the status. */
+  private async reloadUi(): Promise<SessionResult> {
     const before = this.status?.session.info?.uiPid ?? 0;
-    await this.link!.reload();
+    await this.g!.link.reload();
     return this.reloaded(before);
   }
 
-  /** After a UI reload over the link: tgd writes a new session line (a new UI pid); wait until
+  /** After a UI reload: tgd writes a new session line (a new UI pid); wait until
    *  that one passed its health check. The link itself stays (core.link is not restarted). */
   private async reloaded(before: number): Promise<SessionResult> {
     const end = Date.now() + 60_000;
@@ -664,22 +708,21 @@ class App {
   }
 
   restart = () => this.guard("Restarting", () => this.watched("restart", "Restarting the mods",
-    () => this.link && this.status?.session.running ? this.reloadOverLink() : this.withAdb((dev) => reloadSession(dev, this.session()))));
+    () => this.g && this.status?.session.running ? this.reloadUi() : this.withAdb((dev) => reloadSession(dev, this.session()))));
 
   stop = () => this.guard("Stopping", () => this.withAdb(async (dev) => {
     const r = await tgd(dev, "stop");
     if (!r.ok) throw new Error(r.error);
-    this.status = await new AdbGoggles(dev).status();
+    this.status = await this.adbStatus(dev);
   }));
 
-  /** Change some settings of a mod. A change that is not live reloads the UI: over the link the
-   *  goggles start that themselves, over ADB the session is reloaded from here. */
+  /** Change some settings of a mod. A change that is not live reloads the UI: the goggles start
+   *  that themselves (on either transport), the page watches it. */
   setConfig = (mod: string, values: Record<string, string>) => this.guard("Saving", async () => {
     const before = this.status?.session.info?.uiPid ?? 0;
     const r = await this.g!.setConfig(mod, values);
     if (!r.reload || !this.status?.session.running) return;
-    await this.watched("save", "Applying the settings",
-      () => this.link ? this.reloaded(before) : reloadSession(this.dev!, this.session()));
+    await this.watched("save", "Applying the settings", () => this.reloaded(before));
   }).then(() => { if (!this.error) this.flashSaved(mod); });
 
   /** A mod's data file (the background picture): the mod sees it at once, no restart. */
@@ -726,10 +769,12 @@ class App {
     return async () => { await this.dev?.close().catch(() => {}); };
   }
 
+  /** A new ADB connection (connected for a step, or the same goggles after a USB switch); the
+   *  server of an earlier one is let go (the caller closes that connection). */
   private adopt(d: WebAdbDevice) {
+    if (this.adbG?.dev !== d) this.dropServer();
     this.dev = d;
     this.usb = d.usb;
-    this.g = new AdbGoggles(d);
     this.noteSelinux(d);
   }
 
@@ -766,20 +811,20 @@ class App {
     if (on && !this.status?.boot_start_installed) await this.install(this.selection(), { ram: false });
     await this.withAdb(async (dev) => {
       await setBootStart(dev, on);
-      this.status = await new AdbGoggles(dev).status();
+      this.status = await this.adbStatus(dev);
     });
   });
 
-  /** The running session does it, asked over the link. The page loses USB and picks the
-   *  goggles up again once they are back. */
+  /** The running session does it, asked through the control protocol. The page loses USB and
+   *  picks the goggles up again once they are back. */
   reboot = () => this.guard("Rebooting", async () => {
-    await this.link!.power(false);
+    await this.g!.link.power(false);
     this.log("the goggles are rebooting");
   });
 
   /** They stay off until the power button. */
   powerOff = () => this.guard("Switching off", async () => {
-    await this.link!.power(true);
+    await this.g!.link.power(true);
     this.log("the goggles are switching off");
   });
 
@@ -797,12 +842,12 @@ class App {
   safeMode = (on: boolean) => this.guard(on ? "Pausing mods" : "Resuming mods", () => this.withAdb(async (dev) => {
     await setSafeMode(dev, on);
     if (!on) await this.watched("restart", "Starting the mods", () => startSession(dev, this.session()));
-    else this.status = await new AdbGoggles(dev).status();
+    else this.status = await this.adbStatus(dev);
   }));
 
   remove = (purge: boolean) => this.guard("Uninstalling", () => this.withAdb(async (dev) => {
     await uninstall(dev, purge, this.log);
-    this.status = await new AdbGoggles(dev).status();
+    this.status = await this.adbStatus(dev);
     this.screen = "install";
   }));
 
@@ -826,12 +871,8 @@ class App {
     this.healthTimer = undefined;
     this.healthFails = 0;
     this.lost = false;
-    const link = this.link;
-    this.link = null;
-    this.g = null;
-    await link?.close().catch(() => {});
-    await this.dev?.close();
-    this.dev = null;
+    await this.closeLink();
+    await this.closeAdb();
     try { if (this.usb?.opened) await this.usb.close(); } catch { /* gone */ }
     this.usb = null;
     this.disconnected = true;
@@ -844,6 +885,8 @@ class App {
     this.screen = "start";
   };
 }
+
+const CLIENT = `tinkerglass web app ${SOURCE}`;
 
 /** Other tabs of this site see the operation through the lock (Web Locks, per origin). */
 const holdBusyLock = (fn: () => Promise<void>) =>

@@ -4,10 +4,19 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
+import type { Bundle } from "#core/bundle.ts";
 import { USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, type LinkEvent } from "#core/link.ts";
 import type { WebAdbDevice } from "../src/lib/webadb.ts";
 
-test("losing a control link cannot fall back to another pair of goggles' ADB settings", async (t) => {
+// The page's two transports, faked: the control link on a USBDevice (`connectControl`), ADB
+// (`WebAdbDevice.connect`) and the server the page runs over ADB (`connectAdb`). Every open
+// transport is counted: the page must never hold the link and ADB at once.
+const fx = globalThis as unknown as {
+  adbConnect: (exact: boolean, usb?: unknown) => Promise<unknown>;
+  adbGranted: () => unknown;
+};
+
+test("the web app uses one transport at a time, and only the goggles it is connected to", async (t) => {
   const appUrl = new URL("../src/lib/app.svelte.ts", import.meta.url);
   const linkUrl = new URL("../../core/src/link.ts", import.meta.url);
   const moduleUrl = (source: string) => ({ url: `data:text/javascript,${encodeURIComponent(source)}`, shortCircuit: true });
@@ -18,8 +27,11 @@ test("losing a control link cannot fall back to another pair of goggles' ADB set
         if (specifier === "./site.ts") return moduleUrl('export const SOURCE = "official", BUNDLE_PATH = "", BUNDLE_SHA256 = null, PREVIEW_PR = undefined;');
         if (specifier === "./update.svelte.ts") return moduleUrl('export const BUSY_LOCK = "test";');
         if (specifier === "./connection.svelte.ts") return moduleUrl("export const connection = {};");
+        if (specifier === "./webadb.ts") return moduleUrl(`export const WebAdbDevice = { connect: (...a) => globalThis.adbConnect(...a) };
+          export const grantedAdbDevice = async () => globalThis.adbGranted();`);
+        if (specifier === "#core/adblink.ts") return moduleUrl("export const serverOf = () => ({}); export const connectAdb = async (dev) => dev.serve();");
         if (specifier === "#core/link.ts") return moduleUrl(`export * from ${JSON.stringify(linkUrl.href)};
-          export const connectControl = (usb) => usb.fixtureLink;`);
+          export const connectControl = async (usb) => usb.connect();`);
       }
       return next(specifier, context);
     },
@@ -37,101 +49,135 @@ test("losing a control link cannot fall back to another pair of goggles' ADB set
   });
   t.after(() => hook.deregister());
 
+  let open = 0, most = 0;
+  const opened = () => { most = Math.max(most, ++open); };
+  /** what the goggles report: the mods run in the tinkerglass USB mode */
+  const goggles = { running: true };
+  const tgdStatus = () => ({ installed: true, mods: [], otherVersions: [], session: { running: goggles.running }, usb: { enabled: true, active: true } });
+
   let emit: ((event: LinkEvent) => void) | undefined;
   class Link {
-    onEvent(fn: (event: LinkEvent) => void) { emit = fn; }
-    can() { return false; }
-    async close() {}
-    async status() { return { tgdStatus: { installed: true, mods: [], otherVersions: [] } }; }
-    async getConfig() { return { mods: [{ mod: "network", values: [{ key: "ap_psk", value: "fixture-b" }] }] }; }
+    closed = false;
+    constructor(readonly password: string, readonly transport: boolean) { if (transport) opened(); }
+    onEvent(fn: (event: LinkEvent) => void) { if (this.transport) emit = fn; }
+    async subscribe() {}
+    async close() { if (this.transport && !this.closed) open--; this.closed = true; }
+    async status() { return { tgdStatus: tgdStatus() }; }
+    async getConfig() { return { mods: [{ mod: "network", values: [{ key: "ap_psk", value: this.password }] }] }; }
   }
   class Usb {
     vendorId = 1;
     configurations = [{ interfaces: [{ alternates: [{ interfaceClass: USB_CLASS, interfaceSubclass: USB_SUBCLASS,
       interfaceProtocol: USB_PROTOCOL.control0 }] }] }];
-    fixtureLink = new Link();
     constructor(readonly serialNumber: string) {}
+    async connect() { return new Link(`usb-${this.serialNumber}`, true); }
   }
   class AdbFixture {
     closes = 0;
-    constructor(readonly usb: Usb) {}
-    async close() { this.closes++; }
-    async sh() { return { code: 0, out: JSON.stringify({ ok: true, config: { ap_psk: `fixture-${this.usb.serialNumber}` } }) }; }
+    claimed = true;
+    constructor(readonly usb: Usb, counted = true) { if (counted) opened(); else this.claimed = false; }
+    async close() { this.closes++; if (this.claimed) open--; this.claimed = false; }
+    async serve() { return new Link(`adb-${this.usb.serialNumber}`, false); }
+    async sh() { return { code: 0, out: "" }; }
   }
-  const a = new AdbFixture(new Usb("a")), b = new Usb("b");
+  const a = new Usb("a"), b = new Usb("b");
+  const adbs: AdbFixture[] = [];
+  fx.adbConnect = async (_exact, usb) => { const d = new AdbFixture((usb as Usb | undefined) ?? b); adbs.push(d); return d; };
+  fx.adbGranted = () => b;
   const asAdb = (fixture: AdbFixture) => fixture as unknown as WebAdbDevice;
   Object.defineProperty(navigator, "usb", { configurable: true, value: { async getDevices() { return [b]; }, addEventListener() {} } });
   t.after(() => Reflect.deleteProperty(navigator, "usb"));
   const { app } = await import("../src/lib/app.svelte.ts");
+  app.bundle = {} as Bundle;
   const password = async () => (await app.g?.getConfig("network"))?.ap_psk;
   const loseLink = () => {
     app.disconnected = true;
     assert.ok(emit);
     emit({ $case: "closing", closing: { reason: "fixture" } });
   };
-  app.dev = asAdb(a);
-  app.usb = a.usb as unknown as USBDevice;
+  const idle = async () => { while (app.busy) await new Promise((r) => setTimeout(r, 1)); };
+
+  // on ADB of goggles A; B comes up in the tinkerglass mode: its link replaces A's ADB
+  const adbA = new AdbFixture(a);
+  app.dev = asAdb(adbA);
+  app.usb = a as unknown as USBDevice;
   await app.reconnect();
-  assert.equal(app.usb, b);
-  assert.equal(await password(), "fixture-b");
-  const keptAfterAdopt = app.dev;
-  loseLink();
-  assert.equal(await password(), undefined);
-  assert.equal(keptAfterAdopt, null);
   assert.equal(app.usb, b);
   assert.equal(app.dev, null);
-  assert.equal(a.closes, 1);
+  assert.equal(adbA.closes, 1);
+  assert.equal(app.g?.via, "usb");
+  assert.equal(await password(), "usb-b");
 
-  const bAdb = new AdbFixture(new Usb("b"));
-  app.dev = asAdb(bAdb);
+  // the link ends: nothing to fall back to, and nothing of A
+  loseLink();
+  assert.equal(app.g, null);
+  assert.equal(app.dev, null);
+  assert.equal(open, 0);
+
+  // a step that needs ADB closes the link first; the link takes over again afterwards
   app.disconnected = false;
   await app.reconnect();
-  loseLink();
-  assert.equal(await password(), "fixture-b");
+  assert.notEqual(app.link, null);
+  await app.adb(async (dev) => {
+    assert.equal(app.link, null, "the link is closed while ADB is open");
+    assert.equal(dev, asAdb(adbs.at(-1)!));
+    await app.refresh();
+    assert.equal(await password(), "adb-b", "settings over ADB come from the page's server");
+  });
+  assert.equal(app.dev, null);
+  assert.equal(adbs.at(-1)!.closes, 1);
+  assert.equal(app.g?.via, "usb");
+
+  // with the mods stopped the page stays on ADB, and reads through its server
+  await app.adb(async () => { goggles.running = false; await app.refresh(); });
+  assert.equal(app.link, null);
   assert.equal(app.g?.via, "adb");
-  assert.equal(bAdb.closes, 0);
+  assert.equal(await password(), "adb-b");
+  goggles.running = true;
+  await app.refresh();
 
-  const stale = new AdbFixture(new Usb("a"));
-  app.disconnected = false;
-  await app.reconnect();
-  app.dev = asAdb(stale);
-  loseLink();
-  assert.equal(await password(), undefined);
+  // developer mode stays on ADB; leaving it goes back to the link
+  await app.adb(async () => {});
+  assert.equal(app.g?.via, "usb");
+  app.setDevMode(true);
+  await idle();
+  assert.equal(app.link, null);
+  assert.equal(app.g?.via, "adb");
+  app.setDevMode(false);
+  await idle();
   assert.equal(app.dev, null);
-  assert.equal(stale.closes, 1);
+  assert.equal(app.g?.via, "usb");
+  assert.equal(most, 1, "never the link and ADB at once");
+  await app.disconnect();
+  assert.equal(open, 0);
 
   await t.test("a discarded ADB reconnect releases its newly opened transport", { timeout: 2000 }, async () => {
     class ReopeningAdb extends AdbFixture {
-      claimed = true;
       entered = Promise.withResolvers<void>();
       resume = Promise.withResolvers<void>();
-      async sh(): Promise<never> { throw new Error("ADB status read failed"); }
+      async serve(): Promise<never> { throw new Error("ADB status read failed"); }
       async reconnect() {
         this.entered.resolve();
         await this.resume.promise;
         this.claimed = true;
       }
-      async close() {
-        await super.close();
-        this.claimed = false;
-      }
     }
-    for (const serial of ["a", "b"]) {
-      const adb = new ReopeningAdb(new Usb(serial));
+    for (const usb of [a, b]) {
+      const adb = new ReopeningAdb(usb, false);
+      adb.claimed = true;
       app.dev = asAdb(adb);
-      app.usb = adb.usb as unknown as USBDevice;
+      app.usb = usb as unknown as USBDevice;
       app.disconnected = false;
       const refreshed = app.refresh();
       await adb.entered.promise;
       await app.reconnect();
       assert.equal(app.usb, b);
+      assert.equal(app.dev, null, "the link replaced ADB");
       adb.resume.resolve();
-      await refreshed;
-      assert.equal(adb.claimed, serial === "b", `ADB for ${serial} after B's link takes over`);
-      assert.equal(app.dev, serial === "b" ? asAdb(adb) : null);
-      assert.equal(adb.closes, serial === "b" ? 0 : 2);
+      await refreshed.catch(() => {});
+      assert.equal(adb.claimed, false, `ADB for ${usb.serialNumber} after B's link takes over`);
+      assert.equal(adb.closes, 2);
       await app.disconnect();
-      assert.equal(adb.claimed, false);
     }
   });
 });

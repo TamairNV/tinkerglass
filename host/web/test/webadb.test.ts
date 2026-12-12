@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AdbDaemonTransport } from "@yume-chan/adb";
 import { AdbDaemonWebUsbDeviceManager } from "@yume-chan/adb-daemon-webusb";
-import { AdbGoggles } from "#core/goggles.ts";
 import { HANDSHAKE_MS, WebAdbDevice } from "../src/lib/webadb.ts";
 
 test("an in-place WebADB reconnect cannot swap the goggles behind revealed settings", async (t) => {
@@ -23,11 +22,11 @@ test("an in-place WebADB reconnect cannot swap the goggles behind revealed setti
   });
 
   const dev = await WebAdbDevice.connect(false);
-  const settings = new AdbGoggles(dev);
-  assert.equal((await settings.getConfig("network")).ap_psk, "fixture-goggles-a");
+  const psk = async () => JSON.parse((await dev.sh("tgd config get network")).out).config.ap_psk;
+  assert.equal(await psk(), "fixture-goggles-a");
   granted = [b, aBack];
   await dev.reconnect();
-  assert.equal((await settings.getConfig("network")).ap_psk, "fixture-goggles-a");
+  assert.equal(await psk(), "fixture-goggles-a");
   assert.deepEqual(opened, [a.serial, aBack.serial]);
   assert.equal(dev.usb, aBack.raw);
   assert.equal(dev.adb.serial, a.serial);

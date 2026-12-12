@@ -24,13 +24,13 @@ test("hello gives up when nothing answers after the write", async () => {
 test("a status request gives up when the write never completes", async () => {
   const pipe: Pipe = { send: never, recv: never, close: async () => {} };
   const t0 = Date.now();
-  await assert.rejects(new ControlLink(pipe).status(200), /did not answer the request in time/);
+  await assert.rejects(new ControlLink(pipe).status(200), /status: the goggles did not answer the request in time \(200 ms\)/);
   assert.ok(Date.now() - t0 < 1500, "within the timeout, not after it");
 });
 
 test("a status request gives up when nothing answers after the write", async () => {
   const pipe: Pipe = { send: async () => {}, recv: never, close: async () => {} };
-  await assert.rejects(new ControlLink(pipe).status(200), /did not answer the request in time/);
+  await assert.rejects(new ControlLink(pipe).status(200), /status: the goggles did not answer the request in time \(200 ms\)/);
 });
 
 // After the hello, a request is bounded the same way: a write that never completes, or a link
@@ -58,7 +58,7 @@ test("a request gives up when its write never completes", async () => {
   let sends = 0;
   const link = linkWith(() => (sends++ ? never() : Promise.resolve()), never);
   await link.hello(Role.CLI, "test", 200);
-  await assert.rejects(link.status(200), /did not answer the request in time/);
+  await assert.rejects(link.status(200), /status: the goggles did not answer the request in time \(200 ms\)/);
 });
 
 test("a request fails as soon as the link is lost", async () => {

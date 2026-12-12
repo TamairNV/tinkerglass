@@ -3,22 +3,35 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bootStartNote, bootStartPause, bootStartState, bootStartText, lastBoot } from "../src/bootstart.ts";
 import { device } from "../src/contract.ts";
-import { fromJson, kv, type TgdJson, type TgdStatus } from "../src/tgd.ts";
+import { SessionMode } from "../src/gen/tinkerglass-control.ts";
+import type { TgdStatus } from "../src/tgd.ts";
 import { isRunning, sessionPhase, sessionView, settleLeft } from "../src/session.ts";
 
-// as tgd's JSON has it, read as the hosts read it
-const st = (p: Partial<TgdJson> & { info?: string | null; health?: string | null; running?: boolean }): TgdStatus => fromJson({
-  ok: true, tgd: "x", installed: true, other_versions: [], boot_start_installed: true, boot_trigger: true,
-  armed: false, disabled: false, attempts: 0, attempts_max: 2, build: { current: "b1", installed: "b1" },
-  last_boot: null, last_crash: null, stock_ui: "stopped", vendor_ro: true, ram: false, tree: null,
-  ...p,
-  session: { running: p.running ?? true, info: p.info ?? null, health: p.health ?? null },
-});
+/** "a=1 b=2" → { a: 1, b: 2 } */
+const kv = (line: string | null | undefined) =>
+  Object.fromEntries([...(line ?? "").matchAll(/([a-z_]+)=(-?\d+)/g)].map((m) => [m[1], Number(m[2])])) as Record<string, number>;
 
-test("kv reads tgd's key=value lines", () => {
-  assert.deepEqual(kv("mode=start tgd=12 ui=34 started=1700000000000 healthy=0"), { tgd: 12, ui: 34, started: 1700000000000, healthy: 0 });
-  assert.deepEqual(kv(null), {});
-});
+// run/session and run/health as tgd's files have them, in the hosts' shape
+const st = (p: Partial<TgdStatus> & { info?: string | null; health?: string | null; running?: boolean }): TgdStatus => {
+  const { info = null, health = null, running = true, ...rest } = p;
+  const i = kv(info), h = kv(health), mode = /mode=(\w+)/.exec(info ?? "")?.[1];
+  return {
+    ok: true, tgd: "x", installed: true, other_versions: [], boot_start_installed: true, boot_trigger: true,
+    armed: false, disabled: false, attempts: 0, attempts_max: 2, build: { current: "b1", installed: "b1" },
+    last_boot: null, last_crash: null, stock_ui: "stopped", vendor_ro: true, ram: false, tree: null,
+    usb: { enabled: true, active: false }, battery: null,
+    ...rest,
+    session: {
+      running,
+      info: info ? {
+        mode: mode === "boot" ? SessionMode.BOOT : mode === "start" ? SessionMode.START : SessionMode.UNSPECIFIED,
+        tgdPid: i.tgd ?? 0, uiPid: i.ui ?? 0, startedMs: i.started ?? 0, healthy: i.healthy === 1,
+        dir: /dir=(\S+)/.exec(info)?.[1] ?? "", tgdVersion: "",
+      } : null,
+      health: health ? { pid: h.pid ?? 0, loaded: h.loaded ?? 0, expected: h.expected ?? -1, frames: h.frames ?? -1, seconds: h.t ?? 0 } : null,
+    },
+  };
+};
 
 test("early running: every module loaded, frames drawn, and the report is this UI's", () => {
   const info = "mode=start tgd=1 ui=50 started=1000 healthy=0";

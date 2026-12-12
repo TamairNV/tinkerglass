@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { installedNetwork, networkChanges, networkJson, networkText } from "../src/network.ts";
-import { tgd } from "../../core/src/tgd.ts";
-import type { Device } from "../../core/src/device.ts";
 import { DEFAULTS } from "../../../mods/network/web/settings.ts";
 import "../src/commands.ts";
 import { commands } from "../src/registry.ts";
@@ -67,11 +65,3 @@ test("tg network refuses a stray word (`--serial S`, `--psk secret`) without rep
   assert.equal(installedNetwork({ mode: "hotspot" }).mode, "hotspot");
 });
 
-test("a tgd config answer that is not JSON is not echoed: it can carry the passwords", async () => {
-  for (const out of ['{"ok":true,"config":{"ap_psk":"my secret pass', 'ap_psk=my secret pass\n']) {
-    const dev = { label: "test", sh: async () => ({ out, code: 0 }) } as unknown as Device;
-    const r = await tgd(dev, "config get network");
-    assert.equal(r.ok, false);
-    assert.doesNotMatch(JSON.stringify(r), /my secret pass/);
-  }
-});

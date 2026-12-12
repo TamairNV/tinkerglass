@@ -26,7 +26,7 @@ export interface EnableOpts {
 export class UsbClaimError extends Error {
   readonly reason?: string;
   constructor(reason?: string) {
-    super(`could not claim the goggles' DUML USB interface${reason ? ` (${reason})` : ""} — on Windows Interface 4 needs WinUSB (Zadig), on Linux check the udev rule for 2ca3, or close other programs using the goggles`);
+    super(`could not claim the goggles' DUML USB interface${reason ? ` (${reason})` : ""} — on Windows Interface 4 needs WinUSB (Zadig), on Linux check the udev rule for 2ca3, or close other programs using the goggles (DJI Assistant 2 on a PC, DJI Fly on an Android phone)`);
     this.name = "UsbClaimError";
     this.reason = reason;
   }

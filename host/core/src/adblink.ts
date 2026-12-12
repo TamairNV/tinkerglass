@@ -2,11 +2,13 @@
 // (`tinkerglass_link --socket <name>`, in the temp folder) and speaks the same frames on its
 // abstract socket (adb forward, or WebADB's own socket) as on the USB mode's control interfaces.
 // The server is always the host's version, so there is no protocol to match; it works with
-// nothing installed, a broken install or an older one.
+// nothing installed, a broken install or an older one. It makes SELinux permissive before it
+// serves, and refuses with `enforcing` (exit 3) when that does not take.
 import type { Bundle } from "./bundle.ts";
 import { device } from "./contract.ts";
 import { shOk, shq, type Device } from "./device.ts";
 import { ControlLink, type Role } from "./link.ts";
+import { StaysEnforcing } from "./selinux.ts";
 
 /** The server program of a bundle and its sha256 (from the bundle's file list). */
 export interface Server { data: Uint8Array; sha256: string }
@@ -40,7 +42,14 @@ export async function connectAdb(dev: Device, server: Server, role: Role, client
     await shOk(dev, `mv -f ${shq(part)} ${shq(bin)}`);
   }
   const socket = `tinkerglass-${hex(8)}`;
-  const pipe = await dev.connectServer(`${shq(bin)} --socket ${socket}`, `listening ${socket}`, socket, 10_000);
+  let pipe;
+  try {
+    pipe = await dev.connectServer(`${shq(bin)} --socket ${socket}`, `listening ${socket}`, socket, 15_000);
+  } catch (e) {
+    // the server's own refusal: its last line, before it exits
+    if (/(^|[\s:])enforcing\s*$/.test(e instanceof Error ? e.message : String(e))) throw new StaysEnforcing(dev.firmware);
+    throw e;
+  }
   const link = new ControlLink(pipe);
   try {
     await link.hello(role, client, 10_000);

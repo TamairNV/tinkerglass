@@ -31,7 +31,7 @@ package tinkerglass.control.v1;
 
 enum Protocol {
   PROTOCOL_UNSPECIFIED = 0;
-  PROTOCOL_V1 = 1;                  // tinkerglass 0.1.1 to 0.2.0
+  PROTOCOL_V1 = 1;                  // tinkerglass 0.1.1 to 0.3.0
   PROTOCOL_V2 = 2;                  // this file: tgd's status and the disk usage typed, not as text;
                                     // exact versions, no capabilities
 }

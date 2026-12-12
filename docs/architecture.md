@@ -414,7 +414,7 @@ Two transports, the same frames and the same handler (events included):
   `CODE_NO_UI` without one.
 
 Versions match exactly. `Welcome.protocol` is the server's protocol, the highest value of the
-`Protocol` enum (`PROTOCOL_V1` in 0.1.1 to 0.2.0, V2 from 0.3.0). A server answers a `Hello` with
+`Protocol` enum (`PROTOCOL_V1` in 0.1.1 to 0.3.0, V2 after that). A server answers a `Hello` with
 another protocol with its `Welcome`, then `Closing` with a reason, and serves nothing else. A
 client that gets an older protocol does not use the link: the web app stays on ADB and offers
 nothing but the update until a newer tinkerglass runs. A newer protocol is an error ("update the

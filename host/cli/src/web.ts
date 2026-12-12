@@ -13,23 +13,11 @@ import { tmpdir } from "node:os";
 import { extname, join, normalize, sep } from "node:path";
 import proxyContract from "../../../contract/mod-proxy.json" with { type: "json" };
 import { build, findNdk } from "./build.ts";
+import { headCiBundle } from "./ci.ts";
 import { proxyOptions } from "./proxy-options.ts";
 import { ROOT, register, type Args } from "./registry.ts";
 
 const WEB = join(ROOT, "host/web");
-
-/** Download the "bundle" artifact of the successful CI run for a commit. */
-export function ciBundle(sha: string, repo: string[] = []): string {
-  const runs = JSON.parse(execFileSync("gh", ["run", "list", ...repo, "--commit", sha, "--workflow", "ci.yml",
-    "--json", "databaseId,conclusion"]).toString()) as { databaseId: number; conclusion: string }[];
-  const run = runs.find((r) => r.conclusion === "success");
-  if (!run) throw new Error(`no successful CI run for ${sha.slice(0, 8)}`);
-  const dir = mkdtempSync(join(tmpdir(), "tg-ci-"));
-  execFileSync("gh", ["run", "download", String(run.databaseId), ...repo, "-n", "bundle", "-D", dir]);
-  const zip = readdirSync(dir).find((f) => f.endsWith(".zip"));
-  if (!zip) throw new Error("the CI run has no bundle artifact");
-  return join(dir, zip);
-}
 
 /** Download an artifact of the newest successful CI run of a PR into a temp dir. */
 function prArtifact(pr: string, name: string, repo: string[]): { dir: string; sha: string } {
@@ -111,9 +99,8 @@ register("web", {
         const experimental = a.flags.has("experimental");
         zip = join(ROOT, (await build(ROOT, { experimental, log: a.json ? undefined : (s) => out(`  ${s}`) })).zip);
       } else {
-        const sha = execFileSync("git", ["-C", ROOT, "rev-parse", "HEAD"]).toString().trim();
-        out(`no Android NDK: using the CI bundle of ${sha.slice(0, 8)}…`);
-        zip = ciBundle(sha);
+        out("no Android NDK: using the CI bundle of this commit…");
+        zip = headCiBundle(ROOT).zip;
       }
     }
     mkdirSync(join(WEB, "static/bundle"), { recursive: true });

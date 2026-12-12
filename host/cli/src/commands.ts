@@ -25,7 +25,7 @@ import { adbAvailable, adbDevices, connectDevice, type AdbDevice } from "./adb.t
 import { build, discoverMods, findNdk, ndkMissing } from "./build.ts";
 import { DEV, ROOT, register, type Args, type Out } from "./registry.ts";
 import { containerRuntime, nativeComplete, noRuntimeReason } from "./devtest.ts";
-import { ciBundle } from "./web.ts";
+import { ciBundle } from "./ci.ts";
 import { screencast } from "./screencast.ts";
 import { serveNetwork, stopServing } from "./serve.ts";
 import { installedNetwork, NETWORK_USAGE, networkChanges, networkJson, networkText } from "./network.ts";

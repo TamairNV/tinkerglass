@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { FirmwareInfo } from "../../core/src/contract.ts";
 import { parseRc, shq, sleep, wrapRc, type Device, type ShellResult } from "../../core/src/device.ts";
 import type { Pipe } from "../../core/src/link.ts";
-import { connected, stayedEnforcing } from "../../core/src/selinux.ts";
+import { connected } from "../../core/src/selinux.ts";
 
 const ADB = process.env.ADB ?? "adb";
 
@@ -68,7 +68,6 @@ export class AdbDevice implements Device {
   readonly serial: string | undefined;
   /** set by selinux.ts `connected` */
   firmware!: FirmwareInfo;
-  permissive = true;
   private readonly sel: string[];
 
   constructor(serial?: string) {
@@ -121,7 +120,7 @@ export class AdbDevice implements Device {
 }
 
 /** The one connected goggle (or the one named by --serial / $ANDROID_SERIAL), made permissive
- *  where the firmware allows it (selinux.ts). */
+ *  (selinux.ts; refused where that does not take). */
 export async function connectDevice(serial?: string): Promise<AdbDevice> {
   if (!adbAvailable()) throw new Error("adb not found: install Android platform-tools (or set $ADB)");
   const want = serial ?? process.env.ANDROID_SERIAL;
@@ -131,6 +130,5 @@ export async function connectDevice(serial?: string): Promise<AdbDevice> {
   if (!want && devs.length > 1) throw new Error(`several ADB devices (${devs.map((d) => d.serial).join(", ")}): use --serial`);
   const dev = new AdbDevice(want ?? devs[0].serial);
   await connected(dev);
-  if (!dev.permissive) process.stderr.write(`warning: ${stayedEnforcing(dev.firmware)}\n`);
   return dev;
 }

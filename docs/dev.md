@@ -219,11 +219,10 @@ SELinux is permissive whenever tinkerglass runs ([safety.md](safety.md), I8): a 
 is, and the host switches goggles that booted stock (BACK bypass, boot start off) once, when its
 ADB connection opens (`tg`'s `connectDevice`, the app's ADB connect and reconnect); only a reboot
 switches back. Everything after that assumes permissive (`runcon`, which `su` may not do under
-enforcing; commits; `/cache` writes; the kernel log). Where no known `selinux_state` address
-matches, the connection stays enforcing: status, logs, the support report and the shell work
-(status and `logs --all` say what they could not read: the boot state, the `/cache` trigger, the kernel log);
-install, start, boot start `on`/`off`, uninstall, rollback, `--undo` and the USB switch refuse;
-the kill switch (`never`, a state file) is still tried. The control link needs no switch. Only
+enforcing; commits; `/cache` writes; the kernel log; the tree; the server's socket). Where no
+known `selinux_state` address matches, the goggles stay enforcing and the connection is refused
+with why (`stayedEnforcing`: firmware without a known address; update the goggles to the tested
+firmware, or wait for a tinkerglass that knows it). Only
 the boot path itself (trigger, init, charger boots, timing) still needs a power-cycle.
 
 ### Driving the UI

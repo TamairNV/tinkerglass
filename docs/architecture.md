@@ -114,7 +114,7 @@ DJI wrote for its UI is what our code gets (see the label choices above and the 
 [safety.md](safety.md)). SELinux is permissive for all of it (safety.md, I8): `tgd boot` clears
 the kernel's enforce flag after its boot gates through `/dev/mem` (labelled `device`, which
 `dji_domain` may map), and a host switches goggles that booted stock when its ADB connection
-opens. No stock domain logs a denial on the goggles, so this changes nothing for DJI's services;
+opens (and refuses goggles where that fails). No stock domain logs a denial on the goggles, so this changes nothing for DJI's services;
 mods need it (e.g. `ptrace` of the camera service). `core.display` and the other libraries
 never run as processes of their own: the menu patches EW objects and `core.display` changes the
 GUI plane's blending, both of which only the UI process can do.

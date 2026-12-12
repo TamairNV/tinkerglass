@@ -170,9 +170,7 @@ test("SELinux: switched once, when the connection opens; no operation probes or 
   const dev = await goggles();
   assert.equal(dev.firmware?.version, "01.00.1600");
   assert.equal(dev.selinux, "Permissive");
-  assert.equal(dev.permissive, true);
   await connected(dev);
-  assert.equal(dev.permissive, true, "a tinkerglass boot or a second connection: no switch");
   const n = dev.commands.length;
   const res = await install(dev, await bundle("0.1.0"), { mods: [], bootStart: false }, { firmware: fw, target: "ram", log: quiet });
   assert.equal(res.ok, true, res.error);
@@ -538,31 +536,13 @@ test("settings: a running session reloads its UI, without the stock UI in betwee
   assert.equal(stockStarts(), n, "the stock UI did not come back");
 });
 
-test("SELinux stays enforcing (no known address): the connection opens, status works, what needs permissive refuses", async () => {
+test("SELinux stays enforcing (no known address): the connection is refused with why", async () => {
   const dev = stock();
   dev.switchable = false;
-  await connected(dev);   // polls the mode for ~6 s before giving up, as on the goggles
-  assert.equal(dev.permissive, false);
+  // polls the mode for ~6 s before giving up, as on the goggles
+  await assert.rejects(connected(dev), /^Error: SELinux stays enforcing: firmware 01\.00\.1600 has no known selinux_state address, so tinkerglass cannot switch it to permissive and does not work with these goggles\. Restart the goggles and connect again\.$/);
   assert.equal(dev.selinux, "Enforcing");
-  assert.equal(await status(dev), null, "status works: nothing installed");
-  const why = /SELinux stays enforcing: firmware 01\.00\.1600 has no known selinux_state address; status, logs and the shell work, installing and starting the mods don't$/;
-  await assert.rejects(install(dev, await bundle("0.1.0"), { mods: [], bootStart: false }, { firmware: fw, target: "ram", log: quiet }), why);
-  await assert.rejects(startSession(dev, { log: quiet }), why);
-  await assert.rejects(reloadSession(dev, { log: quiet }), why);
-  await assert.rejects(setBootMode(dev, "on"), why);
-  await assert.rejects(uninstall(dev, false, quiet), why);
-  assert.deepEqual(dev.runconModes, [], "no runcon");
-  assert.ok(!dev.commands.some((c) => /\bcommit\b|tgd (arm|disarm|safe|uninstall)/.test(c)), "no commit, no boot start change");
-  // the kill switch is only a state file: tried, not refused (here tgd fails: nothing installed)
-  await assert.rejects(setBootMode(dev, "never"), (e: Error) => !why.test(e.message));
-  assert.ok(dev.commands.some((c) => /safe on/.test(c)));
-});
-
-test("a reconnect that did not finish leaves the SELinux mode unknown: refused as unknown", async () => {
-  const dev = stock();
-  dev.permissive = false;   // what a transport sets before connected() runs again
-  await assert.rejects(startSession(dev, { log: quiet }), /the SELinux mode is not known/);
-  assert.deepEqual(dev.runconModes, [], "no runcon");
+  assert.equal(dev.firmware, undefined, "not set up");
 });
 
 linuxC.describe("install", { concurrency: 8 }, () => {

@@ -6,7 +6,6 @@ import { retrying, shq, shOk, sleep, type Device } from "./device.ts";
 import { tgd, tgdOk, isHealthy, journal, log as tgdLog, start, status, suspect, switchUsb, type TgdStatus } from "./tgd.ts";
 import { detectLegacy, removeLegacy } from "./legacy.ts";
 import { makePlan, type Plan, type Selection } from "./plan.ts";
-import { requirePermissive } from "./selinux.ts";
 import { sessionView, waitHealthy, type SessionProgress } from "./session.ts";
 
 export type Step = "check" | "prepare" | "upload" | "commit" | "start" | "health" | "finish";
@@ -113,7 +112,6 @@ async function uploadAndCommit(dev: Device, plan: Plan, opts: InstallOpts) {
  * a running one is started again here. Returns the new connection; when tgd refuses (mode off,
  * rc not loadable) the old one comes back unchanged. */
 export async function enterUsbMode(dev: Device, o: SessionOpts & { reconnect: () => Promise<Device>; release?: () => Promise<void> }): Promise<Device> {
-  requirePermissive(dev);
   const { log } = o;
   const wasRunning = !!(await status(dev).catch(() => null))?.session.running;
   try {
@@ -131,8 +129,7 @@ export async function enterUsbMode(dev: Device, o: SessionOpts & { reconnect: ()
     try {
       const c = await o.reconnect();
       const u = await tgd(c, "usb");
-      // the start that follows needs permissive: a connection whose switch did not settle is retried
-      if (u.ok && u.active) { requirePermissive(c); d = c; }
+      if (u.ok && u.active) d = c;
     } catch (e) { log(`waiting for ADB in the new mode: ${(e as Error).message}`); }
     if (!d) await sleep(1500);
   }
@@ -175,7 +172,6 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
   if (opts.firmware.version === null && plan.mods.some((mod) => mod.manifest.schema === 3))
     throw new Error("cannot install schema 3 mods without a known firmware version");
   for (const w of plan.warnings) log(`warning: ${w}`);
-  requirePermissive(dev);
   const legacy = opts.replaceNatartos ? await detectLegacy(dev) : null;
   // natartos never starts by itself (no init script); a running one was started from a shell
   if (legacy?.running) throw new Error("natartos is running on the goggles; restart them, then try again");
@@ -322,7 +318,6 @@ const LOCAL_TMP = "/data/local/tmp";
 
 /** `left` counts versions still in use, kept on /vendor; null means unknown. */
 export async function uninstall(dev: Device, purge: boolean, log: (s: string) => void): Promise<{ left: number | null }> {
-  requirePermissive(dev);
   const args = `uninstall${purge ? " --purge" : ""}`;
   const removing = () => log(purge ? "removing tinkerglass, its settings and data…" : "removing tinkerglass (settings and data are kept)…");
   let r: Record<string, unknown>, left: number | null;
@@ -374,14 +369,11 @@ async function versionDirs(dev: Device): Promise<{ name: string; tgd: boolean }[
 
 /** Boot start on (plant the trigger; also re-arms after boot start paused itself) or off. */
 export async function setBootStart(dev: Device, on: boolean) {
-  requirePermissive(dev);
   return tgdOk(dev, on ? "arm" : "disarm");
 }
 
-/** Kill switch: on stops the session first; off plants the trigger again if armed. "on" is only
- *  our state file, so it is tried also under enforcing. */
+/** Kill switch: on stops the session first; off plants the trigger again if armed. */
 export async function setSafeMode(dev: Device, on: boolean) {
-  if (!on) requirePermissive(dev);
   if (on) await tgd(dev, "stop");
   return tgdOk(dev, `safe ${on ? "on" : "off"}`);
 }
@@ -397,7 +389,6 @@ export const BOOT_MODES: readonly BootMode[] = ["on", "off", "never"];
  * before arming (arm refuses while it is on) and puts it back if arming fails. */
 export async function setBootMode(dev: Device, mode: BootMode) {
   if (mode === "never") return setSafeMode(dev, true);
-  requirePermissive(dev);
   const s = await status(dev).catch(() => null);
   // a RAM try hides the installed boot rc: arming waits for the real install to be current again
   if (mode === "on" && s?.ram) throw new Error("a RAM try is running: end it first (restart the goggles, or tg dev push --undo), then turn start at power-on on");
@@ -419,7 +410,6 @@ export async function setBootMode(dev: Device, mode: BootMode) {
 /** (Re)start the session as at boot: tgd in the stock UI's domain, SELinux permissive; wait for
  * health. */
 export async function startSession(dev: Device, o: SessionOpts): Promise<SessionResult> {
-  requirePermissive(dev);
   const { log } = o;
   log("starting the mods…");
   await retrying(dev, () => tgdOk(dev, "stop"), 4, log).catch(() => {});

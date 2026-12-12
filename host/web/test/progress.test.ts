@@ -83,13 +83,12 @@ test("formatting", () => {
   assert.equal(bytes(3_200_000), "3.2 MB");
 });
 
-test("firmware warning: whenever connected goggles run anything but the tested firmware, or stay enforcing", () => {
+test("firmware warning: whenever connected goggles run anything but the tested firmware", () => {
   assert.equal(firmwareWarning(firmwareInfo("01.00.1600"), true), null);
   assert.match(firmwareWarning(firmwareInfo("01.00.1500"), true)!.title, /Untested firmware 01\.00\.1500/);
   assert.match(firmwareWarning(firmwareInfo(null), true)!.title, /Unknown firmware/);
   assert.equal(firmwareWarning(firmwareInfo("01.00.1500"), false), null, "not connected: no warning");
   assert.equal(firmwareWarning(null, true), null, "not read yet");
-  assert.match(firmwareWarning(firmwareInfo("01.00.1600"), true, "SELinux stays enforcing: …")!.title, /SELinux stays enforcing/);
 });
 
 test("a restart (no steps from the core) moves on with the session's phase", () => {

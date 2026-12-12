@@ -1,6 +1,5 @@
 // The firmware warning: shown on every page while connected goggles run a firmware other than
-// the tested one (untested, or not known at all), however the connection came about, or one
-// whose kernel tinkerglass can't make permissive.
+// the tested one (untested, or not known at all), however the connection came about.
 import type { FirmwareInfo } from "#core/contract.ts";
 
 export interface FirmwareWarning {
@@ -8,8 +7,7 @@ export interface FirmwareWarning {
   body: string;
 }
 
-export function firmwareWarning(fw: FirmwareInfo | null, connected: boolean, enforcing: string | null = null): FirmwareWarning | null {
-  if (connected && enforcing) return { title: "SELinux stays enforcing", body: `${enforcing}.` };
+export function firmwareWarning(fw: FirmwareInfo | null, connected: boolean): FirmwareWarning | null {
   if (!connected || !fw || fw.status === "supported") return null;
   return {
     title: fw.version ? `Untested firmware ${fw.version}` : "Unknown firmware",

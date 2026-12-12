@@ -55,7 +55,7 @@ test("schema 3 platform ranges match the firmware of that platform only", () => 
 test("install preflights SDK and firmware before any device operation", async () => {
   let operations = 0;
   const unexpected = async (): Promise<never> => { operations++; throw new Error("unexpected device operation"); };
-  const dev = { label: "unused", permissive: false, sh: unexpected, push: unexpected, pull: unexpected };
+  const dev = { label: "unused", sh: unexpected, push: unexpected, pull: unexpected };
   const b = bundle([mod("example")]);
   await assert.rejects(install(dev, bundle([mod("example")], "0.3.0", "2.0.0"), { mods: ["example"], bootStart: false }, {
     firmware: firmwareInfo("01.00.1600"), target: "ram", log: () => {},

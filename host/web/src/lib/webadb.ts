@@ -93,7 +93,6 @@ export class WebAdbDevice implements Device {
   usb: USBDevice;
   /** set by selinux.ts `connected`; unset again while a reconnect has not finished it */
   firmware?: FirmwareInfo;
-  permissive = true;
 
   private constructor(adb: Adb, serial: string, usb: USBDevice) {
     this.adb = adb;
@@ -179,8 +178,7 @@ export class WebAdbDevice implements Device {
   }
 
   private async reopen(): Promise<void> {
-    // a new connection's SELinux mode is not known until connected() finished
-    this.permissive = false;
+    // a new connection is not set up until connected() finished
     this.firmware = undefined;
     try { await this.adb.close(); } catch { /* already gone */ }
     let last: unknown = new Error("the goggles did not come back over USB");

@@ -21,10 +21,9 @@ export interface Device {
    *  translated): the host's control protocol server (adblink.ts). The pipe fails once the
    *  command ended; closing it closes stdin. */
   exec?(cmd: string): Promise<Pipe>;
-  /** Recorded by selinux.ts `connected`; `permissive` absent (never connected) counts as true,
-   *  false without `firmware` means not known (a reconnect that did not finish). */
+  /** Recorded by selinux.ts `connected` (which refuses goggles that stay enforcing); unset while
+   *  a reconnect has not finished. */
   firmware?: FirmwareInfo;
-  permissive?: boolean;
   /** Re-open after the goggles re-enumerated (stopping the UI can do that). */
   reconnect?(): Promise<void>;
 }

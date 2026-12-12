@@ -20,9 +20,13 @@
  *
  * Requests: launch, status (with tgd's), settings (through the writer every client shares,
  * tgc_cfg_*), files (read anything readable here; write anywhere but /system and /vendor, whole
- * files only: next to it, then renamed), disk usage, UI reload, reboot or power-off. Events: a
- * subscriber hears when the session's state or a mod's settings changed (an event thread per
- * interface looks twice a second).
+ * files only: next to it, then renamed), disk usage, UI reload, reboot or power-off, and every
+ * change a host makes: install (a stage in the temp folder, commit, settle, revert), start, stop,
+ * boot start, rollback, uninstall, the USB mode, natartos. Changes run `tgd <command>` (tgd stays
+ * the only writer of /vendor and boot start): the installed version's tgd, the stage's for a
+ * commit; its line is the answer's message, its log lines are Progress events while it runs.
+ * Events: a subscriber hears when the session's state or a mod's settings changed, and gets the
+ * log's new lines (an event thread per interface looks twice a second).
  *
  * One thread per interface: open the two endpoint files (ep1 host to goggles, ep2 goggles to
  * host; tg-usbd holds ep0), read one framed message per transfer, answer, repeat; reopen after
@@ -31,7 +35,8 @@
  * waits for the app to report ready (`ready` with its pid in its run dir).
  *
  * --socket runs in the ADB shell's domain (su), the interfaces in the session's (dji_services): the
- * same code, other permissions. Not stdin and stdout: Windows' adb.exe translates them as text
+ * same code, other permissions. --socket first makes SELinux permissive (it refuses to serve when
+ * that does not take: nothing of ours works under enforcing from the ADB shell). Not stdin and stdout: Windows' adb.exe translates them as text
  * (0x1a ends its stdin, LF becomes CRLF); a forwarded socket carries bytes as they are.
  *
  * Host test builds (-DTG_HOST) put every device path under $TG_ROOT (tgc_path).
@@ -101,6 +106,8 @@ typedef struct iface {
     int refused;                         /* its Hello had another protocol: nothing is served */
     pthread_mutex_t wmu;                 /* one writer at a time: answers and events */
     atomic_uint topics;                  /* the subscription: 1 << Topic */
+    char after[4][TGC_PATH_MAX];         /* a tgd command to start once the answer is out (argv[0] is the binary) */
+    int after_n;
     pthread_t thread, ev_thread;
     atomic_int done, ev_done;
 } iface;
@@ -348,6 +355,7 @@ static void do_status(response *r) {
     r->which_body = tinkerglass_control_v1_Response_status_tag;
     tinkerglass_control_v1_Status *s = &r->body.status;
     snprintf(s->version, sizeof s->version, "%s", TG_BUILD_VERSION);
+    s->now_ms = tgc_now_ms();
     tgd_status_fill(&s->tgd_status);     /* the same as `tgd status` (tgd's state.c) */
     s->has_tgd_status = true;
     /* this program is the host's, not the installed version's: tgd's build is the installed one */
@@ -630,7 +638,7 @@ static void do_write_file(const tinkerglass_control_v1_WriteFile *q, response *r
         unlink(part);
         return;
     }
-    if (q->last) lg('I', "wrote %s (%llu bytes)", q->path, (unsigned long long)size);
+    if (q->last && !below(q->path, TG_PATH_TMP)) lg('I', "wrote %s (%llu bytes)", q->path, (unsigned long long)size);
     r->which_body = tinkerglass_control_v1_Response_written_tag;
     r->body.written.size = size;
 }
@@ -660,9 +668,463 @@ static void do_disk_usage(response *r) {
     fclose(f);
 }
 
-static void handle_request(const tinkerglass_control_v1_Request *q, response *r) {
+
+/* ---- changes: tgd does them --------------------------------------------------------------- */
+
+typedef struct ctx { iface *f; uint32_t id; } ctx;
+
+static void send_event(iface *f, const tinkerglass_control_v1_Event *ev);
+
+static void progress(const ctx *c, const char *step, int writing) {
+    static __thread tinkerglass_control_v1_Event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.which_body = tinkerglass_control_v1_Event_progress_tag;
+    ev.body.progress.request = c->id;
+    ev.body.progress.writing = writing;
+    snprintf(ev.body.progress.step, sizeof ev.body.progress.step, "%s", step);
+    send_event(c->f, &ev);
+}
+
+/* The installed version's tgd (`current`); -1 when nothing is installed. */
+static int installed_tgd(char *out, size_t n) {
+    char cur[128], dir[TGC_PATH_MAX];
+    if (tgd_current_dir(cur, sizeof cur) < 0 || !cur[0]) return -1;
+    tgc_join(dir, sizeof dir, TG_PATH_VENDOR_ROOT, cur);   /* mapped (host builds: under $TG_ROOT) */
+    snprintf(out, n, "%s/%s", dir, TG_FILE_TGD);
+    return access(out, X_OK) == 0 ? 0 : -1;
+}
+
+/* The child's side of running tgd: its own session (an ADB connection that ends, the USB link
+ * that dies with a stopping session, must not take a commit with them: no SIGHUP, and a broken
+ * pipe is an error to it, not a signal), signals as a fresh program has them, and the stock UI's
+ * domain for what has to run there (a start, the USB switch: init lets only that domain set its
+ * properties) as `runcon` would. */
+static void child_exec(char *const argv[], int domain) {
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, NULL);
+    signal(SIGPIPE, SIG_IGN);
+    setsid();
+#ifndef TG_HOST
+    if (domain) {
+        int fd = open("/proc/self/attr/exec", O_WRONLY | O_CLOEXEC);
+        if (fd < 0 || write(fd, TG_INIT_SESSION_DOMAIN, strlen(TG_INIT_SESSION_DOMAIN)) < 0) {
+            dprintf(1, "cannot enter %s: %s\n", TG_INIT_SESSION_DOMAIN, strerror(errno));
+            _exit(1);
+        }
+        close(fd);
+    }
+#else
+    (void)domain;
+#endif
+    execv(argv[0], argv);
+    dprintf(1, "cannot run %s: %s\n", argv[0], strerror(errno));
+    _exit(127);
+}
+
+/* Run tgd with argv (argv[0] its path) and wait: its stdout's last line becomes the answer's
+ * message, each line on its stderr (its log while it works) a Progress event, the first one saying
+ * what runs and whether it writes /vendor or the boot trigger. Returns tgd's exit code, -1 when it
+ * could not run or was killed. */
+static int run_tgd(const ctx *c, response *r, char *const argv[], int domain, int writing) {
+    char what[160] = "tgd";
+    for (int i = 1; argv[i] && strlen(what) + strlen(argv[i]) + 2 < sizeof what; i++) { strcat(what, " "); strcat(what, argv[i]); }
+    progress(c, what, writing);
+    int out[2], err[2];
+    if (pipe2(out, O_CLOEXEC) < 0) { set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "%s: %s", what, strerror(errno)); return -1; }
+    if (pipe2(err, O_CLOEXEC) < 0) { close(out[0]); close(out[1]); set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "%s: %s", what, strerror(errno)); return -1; }
+    pid_t pid = fork();
+    if (pid == 0) {
+        int nul = open("/dev/null", O_RDONLY);
+        if (nul >= 0) dup2(nul, 0);
+        dup2(out[1], 1);
+        dup2(err[1], 2);
+        child_exec(argv, domain);
+    }
+    close(out[1]);
+    close(err[1]);
+    if (pid < 0) { close(out[0]); close(err[0]); set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "%s: %s", what, strerror(errno)); return -1; }
+    char ob[2048] = "", eb[1024];
+    size_t ol = 0, el = 0;
+    struct pollfd pf[2] = { { .fd = out[0], .events = POLLIN }, { .fd = err[0], .events = POLLIN } };
+    while (pf[0].fd >= 0 || pf[1].fd >= 0) {
+        if (poll(pf, 2, -1) < 0) { if (errno == EINTR) continue; break; }
+        if (pf[0].fd >= 0 && pf[0].revents) {
+            if (ol >= sizeof ob - 1) {          /* keep the end: the last line is the answer */
+                memmove(ob, ob + sizeof ob / 2, ol - sizeof ob / 2);
+                ol -= sizeof ob / 2;
+            }
+            ssize_t k = read(out[0], ob + ol, sizeof ob - 1 - ol);
+            if (k > 0) ol += (size_t)k; else if (k == 0 || errno != EINTR) { close(out[0]); pf[0].fd = -1; }
+        }
+        if (pf[1].fd >= 0 && pf[1].revents) {
+            ssize_t k = read(err[0], eb + el, sizeof eb - 1 - el);
+            if (k > 0) el += (size_t)k; else if (k == 0 || errno != EINTR) { close(err[0]); pf[1].fd = -1; }
+            eb[el] = 0;
+            char *nl;
+            while ((nl = strchr(eb, '\n')) || (el == sizeof eb - 1)) {
+                if (nl) *nl = 0;
+                if (eb[0]) progress(c, eb, writing);
+                size_t used = nl ? (size_t)(nl - eb) + 1 : el;
+                memmove(eb, eb + used, el - used + 1);
+                el -= used;
+            }
+        }
+    }
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    ob[ol] = 0;
+    while (ol && (ob[ol - 1] == '\n' || ob[ol - 1] == '\r')) ob[--ol] = 0;
+    char *last = strrchr(ob, '\n');
+    snprintf(r->message, sizeof r->message, "%s", last ? last + 1 : ob);
+    if (g_adb) tgc_legacy_data();        /* a commit may have moved 0.3.0's data tree over */
+    int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    if (code != 0) {
+        r->code = tinkerglass_control_v1_Code_CODE_FAILED;
+        if (!r->message[0]) snprintf(r->message, sizeof r->message, "%s failed (%s %d)", what,
+                                     WIFEXITED(st) ? "exit" : "signal", WIFEXITED(st) ? code : WTERMSIG(st));
+        lg('W', "%s: %s", what, r->message);
+    } else {
+        r->code = tinkerglass_control_v1_Code_CODE_OK;
+    }
+    return code;
+}
+
+/* A request that ends this server's session (the USB link dies with it): answered first
+ * (CODE_ENDING), then tgd is started for it (serve() does that once the answer is out). */
+static void after_answer(const ctx *c, response *r, const char *bin, const char *a1, const char *a2, const char *what) {
+    iface *f = c->f;
+    snprintf(f->after[0], sizeof f->after[0], "%s", bin);
+    snprintf(f->after[1], sizeof f->after[1], "%s", a1);
+    snprintf(f->after[2], sizeof f->after[2], "%s", a2 ? a2 : "");
+    f->after_n = a2 ? 3 : 2;
+    set_msg(r, tinkerglass_control_v1_Code_CODE_ENDING, "%s: this link closes with the session", what);
+}
+
+static void run_after(iface *f) {
+    if (!f->after_n) return;
+    char *argv[5] = { f->after[0], f->after[1], f->after_n > 2 ? f->after[2] : NULL, NULL, NULL };
+    f->after_n = 0;
+    lg('I', "%s: %s %s%s%s", f->name, strrchr(argv[0], '/') + 1, argv[1], argv[2] ? " " : "", argv[2] ? argv[2] : "");
+    pid_t pid = fork();
+    if (pid == 0) {
+        int nul = open("/dev/null", O_RDWR);
+        if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); }
+        child_exec(argv, 0);
+    }
+}
+
+static int need_tgd(response *r, char *bin, size_t n) {
+    if (installed_tgd(bin, n) == 0) return 0;
+    set_msg(r, tinkerglass_control_v1_Code_CODE_NOT_INSTALLED, "tinkerglass is not installed");
+    return -1;
+}
+
+static void do_start(const ctx *c, response *r) {
+    char bin[TGC_PATH_MAX];
+    if (need_tgd(r, bin, sizeof bin) < 0) return;
+    if (tgc_session_running()) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_ALREADY_RUNNING, "the mods are running already");
+        return;
+    }
+    char p[TGC_PATH_MAX];
+    tgc_join(p, sizeof p, TG_PATH_STATE, TG_FILE_DISABLED);
+    if (tgc_exists(p)) {   /* a detached start would say nothing */
+        set_msg(r, tinkerglass_control_v1_Code_CODE_FAILED, "the kill switch is on: no session starts (boot start on or off lifts it)");
+        return;
+    }
+    char *argv[] = { bin, "start", "--detach", NULL };
+    run_tgd(c, r, argv, 1, 0);
+}
+
+static void do_stop(const ctx *c, response *r) {
+    char bin[TGC_PATH_MAX];
+    if (need_tgd(r, bin, sizeof bin) < 0) return;
+    if (!g_adb) { after_answer(c, r, bin, "stop", NULL, "stopping"); return; }
+    char *argv[] = { bin, "stop", NULL };
+    run_tgd(c, r, argv, 0, 0);
+}
+
+static int tgd1(const ctx *c, response *r, const char *bin, const char *a1, const char *a2, int writing) {
+    char *argv[] = { (char *)bin, (char *)a1, (char *)a2, NULL };
+    return run_tgd(c, r, argv, 0, writing);
+}
+
+/* tgd arm, disarm and safe on|off in the order that never opens a gap: "off" disarms before the
+ * kill switch goes; "on" lifts it right before arming (arm refuses while it is on) and puts it back
+ * when arming fails; "never" sets it, then stops the session. */
+static void do_boot(const ctx *c, const tinkerglass_control_v1_SetBoot *q, response *r) {
+    char bin[TGC_PATH_MAX], p[TGC_PATH_MAX];
+    if (need_tgd(r, bin, sizeof bin) < 0) return;
+    tgc_join(p, sizeof p, TG_PATH_STATE, TG_FILE_DISABLED);
+    int never = tgc_exists(p);
+    switch (q->mode) {
+    case tinkerglass_control_v1_BootMode_BOOT_MODE_NEVER:
+        if (tgd1(c, r, bin, "safe", "on", 1) != 0 || !tgc_session_running()) return;
+        if (!g_adb) { after_answer(c, r, bin, "stop", NULL, "kill switch on, stopping"); return; }
+        tgd1(c, r, bin, "stop", NULL, 0);
+        if (r->code == tinkerglass_control_v1_Code_CODE_OK) snprintf(r->message, sizeof r->message, "kill switch on; the mods stopped");
+        return;
+    case tinkerglass_control_v1_BootMode_BOOT_MODE_OFF:
+        if (tgd1(c, r, bin, "disarm", NULL, 1) != 0) return;
+        if (never) tgd1(c, r, bin, "safe", "off", 1);
+        return;
+    case tinkerglass_control_v1_BootMode_BOOT_MODE_ON:
+        if (never && tgd1(c, r, bin, "safe", "off", 1) != 0) return;
+        if (tgd1(c, r, bin, "arm", NULL, 1) != 0 && never) {
+            response again;
+            memset(&again, 0, sizeof again);
+            tgd1(c, &again, bin, "safe", "on", 1);
+        }
+        return;
+    default:
+        set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "SetBoot needs a mode: on, off or never");
+    }
+}
+
+/* A path below the temp folder, as a host names a stage: stage-<hex>, nothing else. */
+static int stage_path(const char *stage, char *real, size_t n) {
+    size_t l = strlen(TG_PATH_TMP);
+    const char *name = stage + l + 1;
+    if (!clean_path(stage) || strncmp(stage, TG_PATH_TMP, l) || stage[l] != '/' || strncmp(name, "stage-", 6) ||
+        strchr(name, '/') || !tgc_valid_token(name, 64))
+        return -1;
+    tgc_path(real, n, stage);
+    return tgc_is_dir(real) ? 0 : -1;
+}
+
+static void do_stage(response *r) {
+    char tmp[TGC_PATH_MAX], real[TGC_PATH_MAX + 32];
+    /* the first user after a boot empties the folder: before anything is written into it */
+    if (tgc_tmp_dir(tmp, sizeof tmp) < 0) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "temp folder %s: %s", TG_PATH_TMP, strerror(errno));
+        return;
+    }
+    unsigned char b[8];
+    if (getentropy(b, sizeof b) < 0) { set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "no random name: %s", strerror(errno)); return; }
+    char name[32] = "stage-";
+    for (size_t i = 0; i < sizeof b; i++) snprintf(name + 6 + 2 * i, 3, "%02x", b[i]);
+    snprintf(real, sizeof real, "%s/%s", tmp, name);
+    if (mkdir(real, 0771) < 0) { set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "cannot create %s: %s", name, strerror(errno)); return; }
+    r->which_body = tinkerglass_control_v1_Response_stage_tag;
+    snprintf(r->body.stage.path, sizeof r->body.stage.path, "%s/%s", TG_PATH_TMP, name);
+}
+
+/* The install receipt: "<ram|vendor> <id> <dir> <previous|->" (install.c) */
+static int read_receipt(tinkerglass_control_v1_Committed *cm) {
+    char p[TGC_PATH_MAX], line[256], mode[8], prev[96];
+    tgc_join(p, sizeof p, TG_PATH_STATE, TG_FILE_INSTALL_ID);
+    if (tgc_read(p, line, sizeof line) <= 0 ||
+        sscanf(line, "%7s %32s %95s %95s", mode, cm->install_id, cm->dir, prev) != 4) return -1;
+    snprintf(cm->previous, sizeof cm->previous, "%s", strcmp(prev, "-") ? prev : "");
+    return 0;
+}
+
+static void do_commit(const ctx *c, const tinkerglass_control_v1_Commit *q, response *r) {
+    char real[TGC_PATH_MAX], bin[TGC_PATH_MAX + 16], cur[128] = "", before[256] = "", p[TGC_PATH_MAX];
+    if (stage_path(q->stage, real, sizeof real) < 0) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "Commit needs a stage from NewStage");
+        return;
+    }
+    snprintf(bin, sizeof bin, "%s/files/%s", real, TG_FILE_TGD);
+    if (chmod(bin, 0755) < 0) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "the stage has no %s", TG_FILE_TGD);
+        tgc_rm_rf(real);
+        return;
+    }
+    tgc_join(p, sizeof p, TG_PATH_STATE, TG_FILE_INSTALL_ID);
+    tgc_read(p, before, sizeof before);
+    char *argv[] = { bin, "commit", (char *)q->stage, q->ram ? "--ram" : NULL, NULL };
+    int rc = run_tgd(c, r, argv, 0, 1);
+    char now[256] = "";
+    tgc_join(p, sizeof p, TG_PATH_STATE, TG_FILE_INSTALL_ID);   /* again: the data tree may have moved */
+    tgc_read(p, now, sizeof now);
+    /* exit 0, or 3 (published, a later step failed): the receipt is this commit's */
+    tinkerglass_control_v1_Committed *cm = &r->body.committed;
+    if ((rc == 0 || rc == 3) && strcmp(now, before) && read_receipt(cm) == 0 && tgd_current_dir(cur, sizeof cur) == 0 &&
+        !strcmp(cur, cm->dir)) {
+        r->which_body = tinkerglass_control_v1_Response_committed_tag;
+        tgc_path(p, sizeof p, TG_PATH_BOOT_RC);
+        cm->boot_start = !q->ram && tgc_exists(p);
+    } else if (rc == 0) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_FAILED, "the commit reported success but left no receipt for the current version");
+    }
+    if (tgc_is_dir(real)) tgc_rm_rf(real);   /* tgd removes it after a commit; not after a failed one */
+}
+
+static int token_ok(const char *s) { return tgc_valid_token(s, 95); }
+
+static void do_settle(const ctx *c, const tinkerglass_control_v1_Settle *q, response *r) {
+    char bin[TGC_PATH_MAX];
+    if (!token_ok(q->dir) || !token_ok(q->install_id)) { set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "Settle needs a dir and an install ID"); return; }
+    if (need_tgd(r, bin, sizeof bin) < 0) return;
+    char *argv[] = { bin, "settle", (char *)q->dir, (char *)q->install_id, q->arm ? "arm" : "disarm", NULL };
+    run_tgd(c, r, argv, 0, 1);
+}
+
+static void rolled(response *r, const char *before) {
+    char cur[128] = "";
+    tgd_current_dir(cur, sizeof cur);
+    r->which_body = tinkerglass_control_v1_Response_rolled_tag;
+    r->body.rolled.swapped = strcmp(cur, before) != 0;
+    snprintf(r->body.rolled.current, sizeof r->body.rolled.current, "%s", cur);
+}
+
+static void do_revert(const ctx *c, const tinkerglass_control_v1_Revert *q, response *r) {
+    char bin[TGC_PATH_MAX], cur[128] = "";
+    if (!token_ok(q->dir) || !token_ok(q->install_id) || !token_ok(q->previous)) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "Revert needs a dir, an install ID and the previous version");
+        return;
+    }
+    if (need_tgd(r, bin, sizeof bin) < 0) return;
+    if (!g_adb && tgc_session_running()) {
+        /* three operands: run_after takes two; the session stops first, so this is done from ADB */
+        set_msg(r, tinkerglass_control_v1_Code_CODE_NO_UI, "a revert stops the session this link belongs to: revert over ADB");
+        return;
+    }
+    tgd_current_dir(cur, sizeof cur);
+    char *argv[] = { bin, "revert", (char *)q->dir, (char *)q->install_id, (char *)q->previous, NULL };
+    run_tgd(c, r, argv, 0, 1);
+    rolled(r, cur);
+}
+
+static void do_rollback(const ctx *c, response *r) {
+    char bin[TGC_PATH_MAX], cur[128] = "";
+    if (need_tgd(r, bin, sizeof bin) < 0) return;
+    tgd_current_dir(cur, sizeof cur);
+    tgd1(c, r, bin, "rollback", NULL, 1);
+    rolled(r, cur);
+}
+
+/* Version dirs left on /vendor (busy ones an uninstall kept); with `tgd`, the first that has one. */
+static int version_dirs(char *tgd, size_t n) {
+    char root[TGC_PATH_MAX], p[TGC_PATH_MAX];
+    tgc_path(root, sizeof root, TG_PATH_VENDOR_ROOT);
+    DIR *d = opendir(root);
+    if (!d) return 0;
+    int count = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] != 'v' || !tgc_valid_token(e->d_name, 95)) continue;
+        snprintf(p, sizeof p, "%s/%s", root, e->d_name);
+        if (!tgc_is_dir(p)) continue;
+        count++;
+        snprintf(p, sizeof p, "%s/%s/%s", root, e->d_name, TG_FILE_TGD);
+        if (tgd && !tgd[0] && access(p, X_OK) == 0) snprintf(tgd, n, "%s", p);
+    }
+    closedir(d);
+    return count;
+}
+
+/* Copies of a leftover's tgd that hosts up to 0.3.0 put there, and the `tinkerglass-dev` dir of
+ * earlier dev tools. */
+static void remove_local_tmp(void) {
+    char dir[TGC_PATH_MAX], p[TGC_PATH_MAX];
+    tgc_path(dir, sizeof dir, "/data/local/tmp");
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)))
+        if (!strncmp(e->d_name, "tinkerglass-", 12)) { snprintf(p, sizeof p, "%s/%s", dir, e->d_name); tgc_rm_rf(p); }
+    closedir(d);
+}
+
+static void do_uninstall(const ctx *c, const tinkerglass_control_v1_Uninstall *q, response *r) {
+    char bin[TGC_PATH_MAX] = "", copy[TGC_PATH_MAX + 32] = "";
+    const char *flag = q->purge ? "--purge" : NULL;
+    if (installed_tgd(bin, sizeof bin) < 0) {
+        bin[0] = 0;
+        version_dirs(bin, sizeof bin);
+        if (!bin[0]) {
+            remove_local_tmp();
+            set_msg(r, tinkerglass_control_v1_Code_CODE_NOT_INSTALLED, "nothing installed");
+            return;
+        }
+        /* a version an earlier uninstall kept because it was in use: its tgd, from a copy (a tgd
+         * up to 0.3.0 deletes its own running binary, and the open inode keeps /vendor writable) */
+        char tmp[TGC_PATH_MAX];
+        if (tgc_tmp_dir(tmp, sizeof tmp) < 0) { set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "temp folder: %s", strerror(errno)); return; }
+        snprintf(copy, sizeof copy, "%s/tgd-leftover.%d", tmp, (int)getpid());
+        if (tgc_copy_file(bin, copy, 0755) < 0) { set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "cannot copy %s: %s", bin, strerror(errno)); return; }
+        lg('I', "uninstall with the tgd of %s, kept on /vendor by an earlier uninstall", bin);
+        snprintf(bin, sizeof bin, "%s", copy);
+    }
+    if (!g_adb && tgc_session_running()) { after_answer(c, r, bin, "uninstall", flag, "uninstalling"); return; }
+    int ram = tgd_is_ram();
+    tgd1(c, r, bin, "uninstall", flag, 1);
+    if (copy[0]) unlink(copy);
+    remove_local_tmp();
+    if (r->code != tinkerglass_control_v1_Code_CODE_OK) return;
+    r->which_body = tinkerglass_control_v1_Response_uninstalled_tag;
+    r->body.uninstalled.left = (uint32_t)version_dirs(NULL, 0);
+    r->body.uninstalled.ram = ram;
+}
+
+static void do_leave_ram(const ctx *c, response *r) {
+    char bin[TGC_PATH_MAX];
+    if (need_tgd(r, bin, sizeof bin) < 0) return;
+    if (!g_adb && tgd_is_ram() && tgc_session_running()) { after_answer(c, r, bin, "leave-ram", NULL, "ending the RAM try"); return; }
+    tgd1(c, r, bin, "leave-ram", NULL, 0);
+}
+
+/* run/switch.req, taken by the running supervisor within its 200 ms tick. */
+static void do_switch(response *r) {
+    char p[TGC_PATH_MAX];
+    if (!tgc_session_running()) { set_msg(r, tinkerglass_control_v1_Code_CODE_NO_UI, "no session runs"); return; }
+    tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_SWITCH_REQ);
+    if (tgc_write_str(p, "switch\n") < 0) { set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "cannot ask the session: %s", strerror(errno)); return; }
+    for (int t = 0; t < 2000 && tgc_exists(p); t += 50) tgc_sleep_ms(50);
+    if (unlink(p) == 0) { set_msg(r, tinkerglass_control_v1_Code_CODE_NO_UI, "the running session did not take the switch"); return; }
+    lg('I', "the session switches to the installed version");
+}
+
+static void do_usb(const ctx *c, const tinkerglass_control_v1_Usb *q, response *r) {
+    char bin[TGC_PATH_MAX];
+    int was = usb_mode_active();
+    if (q->action != tinkerglass_control_v1_UsbAction_USB_ACTION_UNSPECIFIED) {
+        if (need_tgd(r, bin, sizeof bin) < 0) return;
+        const char *a = q->action == tinkerglass_control_v1_UsbAction_USB_ACTION_ON ? "on"
+                      : q->action == tinkerglass_control_v1_UsbAction_USB_ACTION_OFF ? "off" : "switch";
+        char *argv[] = { bin, "usb", (char *)a, NULL };
+        if (run_tgd(c, r, argv, !strcmp(a, "switch"), 0) != 0) return;
+    }
+    r->which_body = tinkerglass_control_v1_Response_usb_tag;
+    tinkerglass_control_v1_UsbState *u = &r->body.usb;
+    u->enabled = usb_mode_enabled();
+    u->active = usb_mode_active();
+    plat_prop_get("sys.usb.config", u->config, sizeof u->config);
+    u->switching = q->action == tinkerglass_control_v1_UsbAction_USB_ACTION_SWITCH && !was;
+}
+
+static void do_journal(const tinkerglass_control_v1_Journal *q) {
+    char t[sizeof q->text];
+    snprintf(t, sizeof t, "%s", q->text);
+    for (char *x = t; *x; x++) if (*x == '\n' || *x == '\r') *x = ' ';
+    tgc_log('I', "journal", "%s", t);
+}
+
+static void do_legacy(response *r) {
+    tgd_legacy l;
+    tgd_legacy_detect(&l);
+    r->which_body = tinkerglass_control_v1_Response_legacy_tag;
+    r->body.legacy.present = l.present;
+    r->body.legacy.running = l.running;
+    r->body.legacy.leftovers = l.leftovers;
+    snprintf(r->body.legacy.version, sizeof r->body.legacy.version, "%s", l.version);
+}
+
+static void do_remove_legacy(const ctx *c, const tinkerglass_control_v1_RemoveLegacy *q, response *r) {
+    char real[TGC_PATH_MAX], bin[TGC_PATH_MAX + 16];
+    if (stage_path(q->stage, real, sizeof real) < 0) { set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "RemoveLegacy needs a stage from NewStage"); return; }
+    snprintf(bin, sizeof bin, "%s/files/%s", real, TG_FILE_TGD);
+    if (chmod(bin, 0755) < 0) { set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "the stage has no %s", TG_FILE_TGD); return; }
+    tgd1(c, r, bin, "natartos", "remove", 1);
+}
+
+static void handle_request(iface *f, const tinkerglass_control_v1_Request *q, response *r) {
     r->id = q->id;
     if (g_adb) tgc_legacy_data();     /* an install of 0.3.0 or older keeps its data elsewhere */
+    ctx c = { f, q->id };
     switch (q->which_body) {
     case tinkerglass_control_v1_Request_launch_tag: do_launch(&q->body.launch, r); break;
     case tinkerglass_control_v1_Request_status_tag: do_status(r); break;
@@ -674,6 +1136,21 @@ static void handle_request(const tinkerglass_control_v1_Request *q, response *r)
     case tinkerglass_control_v1_Request_reload_tag: do_reload(r); break;
     case tinkerglass_control_v1_Request_get_schema_tag: do_get_schema(&q->body.get_schema, r); break;
     case tinkerglass_control_v1_Request_power_tag: do_power(&q->body.power, r); break;
+    case tinkerglass_control_v1_Request_start_tag: do_start(&c, r); break;
+    case tinkerglass_control_v1_Request_stop_tag: do_stop(&c, r); break;
+    case tinkerglass_control_v1_Request_boot_tag: do_boot(&c, &q->body.boot, r); break;
+    case tinkerglass_control_v1_Request_stage_tag: do_stage(r); break;
+    case tinkerglass_control_v1_Request_commit_tag: do_commit(&c, &q->body.commit, r); break;
+    case tinkerglass_control_v1_Request_settle_tag: do_settle(&c, &q->body.settle, r); break;
+    case tinkerglass_control_v1_Request_revert_tag: do_revert(&c, &q->body.revert, r); break;
+    case tinkerglass_control_v1_Request_rollback_tag: do_rollback(&c, r); break;
+    case tinkerglass_control_v1_Request_uninstall_tag: do_uninstall(&c, &q->body.uninstall, r); break;
+    case tinkerglass_control_v1_Request_leave_ram_tag: do_leave_ram(&c, r); break;
+    case tinkerglass_control_v1_Request_switch_version_tag: do_switch(r); break;
+    case tinkerglass_control_v1_Request_usb_tag: do_usb(&c, &q->body.usb, r); break;
+    case tinkerglass_control_v1_Request_journal_tag: do_journal(&q->body.journal); break;
+    case tinkerglass_control_v1_Request_legacy_tag: do_legacy(r); break;
+    case tinkerglass_control_v1_Request_remove_legacy_tag: do_remove_legacy(&c, &q->body.remove_legacy, r); break;
     default:
         set_msg(r, tinkerglass_control_v1_Code_CODE_UNKNOWN_REQUEST,
                 "this tinkerglass version does not know that request (update the mods)");
@@ -802,8 +1279,49 @@ static void send_event(iface *f, const tinkerglass_control_v1_Event *ev) {
 
 #define TOPIC(t) (1u << tinkerglass_control_v1_Topic_##t)
 
+/* The log's lines since the subscription: whole lines, at most a LogLines' worth per event, a
+ * few events a tick; a rotated log (another inode) is read from its start. */
+typedef struct log_tail { int on; ino_t ino; off_t off; } log_tail;
+
+static void log_events(iface *f, log_tail *t, int subscribed) {
+    char p[TGC_PATH_MAX];
+    tgc_join(p, sizeof p, TG_PATH_LOG, TG_FILE_LOG);
+    struct stat st;
+    int have = stat(p, &st) == 0;
+    if (!subscribed) { t->on = 0; return; }
+    if (!t->on) {                        /* from now: the history is ReadFile's */
+        t->on = 1;
+        t->ino = have ? st.st_ino : 0;
+        t->off = have ? st.st_size : 0;
+        return;
+    }
+    if (!have) return;
+    if (st.st_ino != t->ino || st.st_size < t->off) { t->ino = st.st_ino; t->off = 0; }
+    if (st.st_size == t->off) return;
+    int fd = open(p, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    static __thread tinkerglass_control_v1_Event ev;
+    for (int n = 0; n < 8; n++) {
+        memset(&ev, 0, sizeof ev);
+        char *b = ev.body.log.text;
+        ssize_t k = pread(fd, b, sizeof ev.body.log.text - 1, t->off);
+        if (k <= 0) break;
+        b[k] = 0;
+        char *nl = memrchr(b, '\n', (size_t)k);
+        if (!nl) {
+            if (k < (ssize_t)sizeof ev.body.log.text - 1) break;   /* a line still being written */
+            nl = b + k - 1;                                          /* longer than an event: cut */
+        }
+        nl[1] = 0;
+        t->off += nl - b + 1;
+        ev.which_body = tinkerglass_control_v1_Event_log_tag;
+        send_event(f, &ev);
+    }
+    close(fd);
+}
+
 /* One per interface: looks at the session state and the config files twice a second and tells
- * the interface's subscriber what changed. A write blocks while no client reads the interface;
+ * the interface's subscriber what changed, and sends the log's new lines. A write blocks while no client reads the interface;
  * that holds up this interface's events only. */
 static void *event_thread(void *arg) {
     iface *f = arg;
@@ -815,6 +1333,7 @@ static void *event_thread(void *arg) {
     static __thread conf_stamp was[MAX_CONFS], now[MAX_CONFS];
     long long status = status_stamp();
     int nwas = conf_stamps(was);
+    log_tail tail = { 0 };
     while (!g_term) {
         tgc_sleep_ms(500);
         unsigned topics = atomic_load(&f->topics);
@@ -837,6 +1356,7 @@ static void *event_thread(void *arg) {
                 send_event(f, &ev);
             }
         }
+        log_events(f, &tail, (topics & TOPIC(TOPIC_LOG)) != 0);
         status = st;
         memcpy(was, now, sizeof now[0] * (size_t)nnow);
         nwas = nnow;
@@ -914,12 +1434,14 @@ static void serve(iface *f) {
         }
         case tinkerglass_control_v1_ClientMessage_request_tag:
             out.which_body = tinkerglass_control_v1_ServerMessage_response_tag;
-            handle_request(&in.body.request, &out.body.response);
+            handle_request(f, &in.body.request, &out.body.response);
             break;
         default:
             continue;                    /* a newer client's message this server does not know */
         }
-        if (send_msg(f, &out) < 0) {
+        int sent = send_msg(f, &out);
+        run_after(f);                    /* a request that ends the session: once its answer is out */
+        if (sent < 0) {
             if (!g_term) lg('I', "%s: write failed (%s)", f->name, strerror(errno));
             return;
         }
@@ -1044,6 +1566,18 @@ static int valid_name(const char *n) {
  * an interface. The listening socket closes at the first client: a second one is refused. */
 static int serve_socket(const char *name) {
     char tmp[TGC_PATH_MAX];
+    if (selinux_enforcing() == 1) {
+        /* the kernel's flag takes a moment to show: wait for it */
+        selinux_permissive("link", "adb");
+        int e = 1;
+        for (int t = 0; t < 6000 && (e = selinux_enforcing()) == 1; t += 100) tgc_sleep_ms(100);
+        if (e == 1) {
+            lg('E', "adb: SELinux stays enforcing; refusing to serve");
+            printf("enforcing\n");
+            fflush(stdout);
+            return 3;
+        }
+    }
     if (tgc_tmp_dir(tmp, sizeof tmp) < 0) lg('W', "temp folder %s: %s", TG_PATH_TMP, strerror(errno));
     else remove_other_servers(tmp);
     struct sockaddr_un a;

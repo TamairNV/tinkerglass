@@ -11,13 +11,13 @@ import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
 import { buildHostLink, buildHostTgd } from "../../../runtime/tgd/test/hostbuild.ts";
-import { ClientMessage, Code, ControlLink, FILE_CHUNK, FRAME_HEADER, FrameReader, LinkError, PROTOCOL, PowerAction, SessionMode, Role, ServerMessage, Topic, frame, settings, type LinkEvent, type Pipe } from "../../../../host/core/src/link.ts";
+import { BootMode, ClientMessage, Code, ControlLink, FILE_CHUNK, FRAME_HEADER, FrameReader, LinkError, PROTOCOL, PowerAction, SessionMode, Role, ServerMessage, Topic, frame, settings, type LinkEvent, type Pipe } from "../../../../host/core/src/link.ts";
 import { LinkGoggles } from "../../../../host/core/src/goggles.ts";
 import { readyLine, socketPipe } from "../../../../host/cli/src/adb.ts";
 import { connect as netConnect } from "node:net";
 import { randomBytes } from "node:crypto";
 import { killAll, tmpDir } from "../../../../host/leftovers.ts";
-import { fromJson, fromLink, isHealthy } from "../../../../host/core/src/tgd.ts";
+import { fromLink, isHealthy } from "../../../../host/core/src/tgd.ts";
 import { device } from "../../../../host/core/src/contract.ts";
 
 const { after, before, describe, test } = linuxC;
@@ -416,21 +416,23 @@ describe("core.link", { timeout: 60_000 }, () => {
     await l.close();
   });
 
-  test("tgd's status arrives typed, the same as `tgd status` says", async () => {
+  test("tgd's status arrives typed, the same as `tgd status` says in its text", async () => {
     const EMPTY_SHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     const r = makeRoot();
-    const raw = () => JSON.parse(execFileSync(TGD, ["status"], { env: r.env, encoding: "utf8" }).trim().split("\n").pop()!);
-    const tgdJson = () => fromJson(raw());
+    // `tgd status`: one "name: value" line per field, for people
+    const text = () => Object.fromEntries(execFileSync(TGD, ["status"], { env: r.env, encoding: "utf8" }).trim().split("\n")
+      .map((l) => /^([a-z_]+): (.*)$/.exec(l)).filter((m) => !!m).map((m) => [m[1], m[2]]));
     startLink(r);
     const l = await connect(r);
     await l.hello(Role.WEB_APP, "test", 4000);
     const current = join(r.dir, "vendor/tinkerglass/current");
     unlinkSync(current);
-    const none = tgdJson();
+    const none = fromLink((await l.status()).tgdStatus!);
     assert.ok(!none.installed && !("index_error" in none), JSON.stringify(none));
-    assert.deepEqual(fromLink((await l.status()).tgdStatus!), none, "nothing installed");
+    assert.equal(text().installed, "no", "nothing installed");
     symlinkSync("v1-test", current);
-    assert.deepEqual(fromLink((await l.status()).tgdStatus!), tgdJson(), "an index that does not load");
+    const broken = fromLink((await l.status()).tgdStatus!);
+    assert.ok(broken.index_error && text().index_error === broken.index_error, "an index that does not load");
     // installed, a previous version, a crash, a battery below 0 °C (a negative int32)
     writeFileSync(join(r.version, "index"), ["tinkerglass-index 1", "version 1.0", "id 0badc0de", `sdk ${device.sdk}`,
       ...["bin/tgd 0755 exec", "lib/loader.so 0644 lib"].map((f) => `file ${f} ${EMPTY_SHA} 0`), "preload lib/loader.so",
@@ -439,15 +441,53 @@ describe("core.link", { timeout: 60_000 }, () => {
     writeFileSync(join(r.dir, "data/tinkerglass/state/last_crash"), "then; suspect=demo\n");
     mkdirSync(join(r.dir, "blackbox/system"), { recursive: true });
     writeFileSync(join(r.dir, "blackbox/system/system.log"), "I DUSS7F  : 1,10,real_soc:42,bat_on_charge:0,temperature:-15,len:43\n");
-    // a running session: run/session (makeRoot's) and the loader's report
+    // a running session: run/session (makeRoot's, with the supervisor's version) and the loader's report
+    writeFileSync(join(r.run, "session"), "mode=boot tgd=1 ui=2 started=3 healthy=1 dir=v1-test version=0.9.0\n");
     writeFileSync(join(r.run, "health"), "pid=2 loaded=2 expected=2 frames=-1 t=10\n");
     await holdSession(r);
-    assert.deepEqual(raw().session, { running: true, info: "mode=boot tgd=1 ui=2 started=3 healthy=1 dir=v1-test",
-      health: "pid=2 loaded=2 expected=2 frames=-1 t=10" }, "the JSON has the lines as they are");
-    const json = tgdJson();
-    assert.ok(json.installed && json.other_versions.length === 1 && json.battery?.temp_c10 === -15 &&
-      json.session.info?.mode === SessionMode.BOOT && json.session.health?.frames === -1, JSON.stringify(json));
-    assert.deepEqual(fromLink((await l.status()).tgdStatus!), json);
+    const s = fromLink((await l.status()).tgdStatus!), t = text();
+    assert.ok(s.installed && s.other_versions.length === 1 && s.battery?.temp_c10 === -15 &&
+      s.session.info?.mode === SessionMode.BOOT && s.session.info.tgdVersion === "0.9.0" && s.session.health?.frames === -1, JSON.stringify(s));
+    assert.deepEqual([t.installed, t.version, t.other_versions, t.battery, t.last_crash],
+      ["yes", s.version, s.other_versions.join(" "), "42%, -1.5 C", s.last_crash]);
+    assert.equal(t.session, "boot, tgd 1 (0.9.0), ui 2, healthy, dir v1-test");
+    assert.equal(t.health, "ui 2, 2 of 2 modules, -1 frames, 10 s");
+    await l.close();
+  });
+
+  test("changes run the installed tgd: its log lines as progress, its line as the answer; a stop over the interface answers first", async () => {
+    const r = makeRoot();
+    const calls = join(r.dir, "tgd.calls");
+    mkdirSync(join(r.version, "bin"), { recursive: true });
+    writeFileSync(join(r.version, "bin/tgd"), `#!/bin/sh\necho "$*" >> "${calls}"\necho "working on $1" >&2\n` +
+      `case "$1" in rollback) echo "half way" >&2; echo "rolled back, but /vendor is NOT read-only"; exit 3;; esac\necho "done $1"\n`);
+    execFileSync("chmod", ["755", join(r.version, "bin/tgd")]);
+    startLink(r);
+    const l = await connect(r);
+    await l.hello(Role.CLI, "test", 4000);
+    const seen: [string, boolean][] = [];
+    const rb = await l.rollback((step, writing) => seen.push([step, writing]));
+    assert.equal(rb.code, Code.FAILED, "exit 3: partly done is not done");
+    assert.equal(rb.message, "rolled back, but /vendor is NOT read-only");
+    assert.deepEqual(seen, [["tgd rollback", true], ["working on rollback", true], ["half way", true]]);
+    assert.deepEqual([rb.rolled?.swapped, rb.rolled?.current], [false, "v1-test"]);
+    // the session this interface belongs to: the answer first, then tgd
+    await holdSession(r);
+    const stop = await l.stop();
+    assert.equal(stop.ending, true);
+    assert.match(stop.message, /this link closes with the session/);
+    await until(() => existsSync(calls) && readFileSync(calls, "utf8").includes("stop\n"), 3000, "tgd stop after the answer");
+    // never: the kill switch over tgd, then the stop (still answered first)
+    const never = await l.setBoot(BootMode.NEVER);
+    assert.equal(never.ending, true);
+    await until(() => readFileSync(calls, "utf8").endsWith("safe on\nstop\n"), 3000, "safe on, then stop");
+    const usb = await l.usb();
+    assert.deepEqual([usb.enabled, usb.active], [true, false]);
+    await l.journal("from the test\nsecond line");
+    assert.match(readFileSync(join(r.dir, "data/tinkerglass/log/tinkerglass.log"), "utf8"), /I journal\[\d+\] from the test second line\n/);
+    const stage = await l.newStage();
+    assert.match(stage, /^\/data\/tinkerglass\/tmp\/stage-[0-9a-f]{16}$/);
+    assert.ok(existsSync(join(r.dir, stage)));
     await l.close();
   });
 
@@ -539,7 +579,6 @@ function oldRoot(version: "0.1.1" | "0.3.0"): Root {
   writeFileSync(join(old, "run/session"), "mode=boot tgd=1 ui=2 started=3 healthy=1\n");
   writeFileSync(join(old, "config/background.conf"), "image=sky\n");
   writeFileSync(join(old, "log/tinkerglass.log"), `2026-01-01T00:00:00.000Z I tgd[1] boot: ${version}\n`);
-  mkdirSync(join(dir, "data/tinkerglass/uploads"), { recursive: true });
   return { dir, version: ver, run: join(old, "run"), env: { ...process.env, TG_ROOT: dir } };
 }
 

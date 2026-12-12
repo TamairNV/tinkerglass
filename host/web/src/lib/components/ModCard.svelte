@@ -8,7 +8,14 @@
 
   // first-party panels: mods/<id>/web/Panel.svelte, compiled into the site; a panel's
   // `handles` lists the settings it shows itself, which the form below leaves out
-  type PanelModule = { default: Component<{ manifest: Manifest }>; handles?: string[] };
+  type PanelModule = {
+    default: Component<{
+      manifest: Manifest;
+      values?: Record<string, Value>;
+      onedit?: (key: string, value: Value, commit?: boolean) => void;
+    }>;
+    handles?: string[];
+  };
   const panels = import.meta.glob("../../../../../mods/*/web/Panel.svelte") as Record<string, () => Promise<PanelModule>>;
   const panelKey = $derived(Object.keys(panels).find((k) => k.includes(`/mods/${id}/web/`)));
   let panel = $state<PanelModule | null>(null);
@@ -124,7 +131,7 @@
   {/if}
 
   {#if panel && manifest}
-    <panel.default {manifest} />
+    <panel.default {manifest} {values} onedit={edit} />
   {/if}
 
   {#if manifest && fields.length}

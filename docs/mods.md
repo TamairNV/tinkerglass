@@ -208,6 +208,10 @@ token-enabled proxy on a trusted network; do not expose it publicly if private r
   interface as a byte stream, one program at a time: `device/lib/usbvideo/tg_usbvideo.h`).
   `use` is for programs (`build.bins`); a preload cannot have it.
 - `data` slots appear as uploads in the app and land in `/data/tinkerglass/data/<id>/<file>`.
+- First-party web panels receive `manifest`, current typed `values`, and
+  `onedit(key, value, commit = true)`. Use `onedit` to share the form's save behavior,
+  including live auto-save; `commit = false` updates a draft. Export `handles` with
+  the config keys the panel renders, so the standard form does not duplicate them.
 - The More menu shows only the core entries (tinkerglass, and entries a preload adds with the
   menu service). The console's Mods list has one row per mod with a page, in name order; a row only opens the page (a mod's
   switch shows its state there, but is changed only on the page). The page starts with the mod's `menu` entries

@@ -181,6 +181,10 @@ export class ControlLink {
           } else if (m?.$case === "event" && m.value.body?.$case === "progress") {
             const p: Progress = m.value.body.value;
             this.progress.get(p.request)?.(p.step, p.writing);
+          } else if (m?.$case === "event" && m.value.body?.$case === "closing") {
+            // the server ends (the session stops or restarts): the interface stays, but the next
+            // server knows nothing of this client; reconnect
+            throw new LinkError(m.value.body.value.reason || "the goggles closed the link");
           } else if (m?.$case === "event" && m.value.body) {
             for (const l of this.listeners) l(m.value.body);
           }

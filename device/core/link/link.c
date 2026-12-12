@@ -104,6 +104,7 @@ typedef struct iface {
     int out, in;                         /* ep1 (we read), ep2 (we write; under wmu) */
     int fifo;                            /* a stream, not an endpoint (--socket, host tests): EOF ends */
     int refused;                         /* its Hello had another protocol: nothing is served */
+    atomic_int greeted;                  /* a client said Hello on this opening of the endpoints */
     pthread_mutex_t wmu;                 /* one writer at a time: answers and events */
     atomic_uint topics;                  /* the subscription: 1 << Topic */
     char after[4][TGC_PATH_MAX];         /* a tgd command to start once the answer is out (argv[0] is the binary) */
@@ -1417,6 +1418,7 @@ static void serve(iface *f) {
             snprintf(w->version, sizeof w->version, "%s", TG_BUILD_VERSION);
             w->interface = (uint32_t)f->n;
             f->refused = h->protocol != PROTOCOL;
+            atomic_store(&f->greeted, !f->refused);
             if (f->refused) {
                 if (send_msg(f, &out) < 0) return;
                 refuse(f, h);
@@ -1480,6 +1482,7 @@ static void *iface_thread(void *arg) {
             struct stat st;
             f->fifo = fstat(f->out, &st) == 0 && S_ISFIFO(st.st_mode);
             f->refused = 0;
+            atomic_store(&f->greeted, 0);
             if (!said_open++) lg('I', "%s: serving %s", f->name, dir);
             serve(f);
         }
@@ -1497,6 +1500,38 @@ static void *iface_thread(void *arg) {
 }
 
 /* ---- main ---------------------------------------------------------------------------------- */
+
+/* The server ends (the session stops, or switches and starts a new server): a client keeps its
+ * interface across that and would talk to the next server without knowing that its subscription
+ * is gone. A Closing tells it to reconnect. A client that does not read could block the write, so
+ * each goes from a thread of its own and the server waits for them at most 300 ms. */
+static void *say_closing(void *arg) {
+    iface *f = arg;
+    tinkerglass_control_v1_Event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.which_body = tinkerglass_control_v1_Event_closing_tag;
+    snprintf(ev.body.closing.reason, sizeof ev.body.closing.reason, "the server stops (the session stops or restarts)");
+    send_event(f, &ev);
+    atomic_store(&f->greeted, 0);
+    return NULL;
+}
+
+static void closing_all(void) {
+    for (int i = 0; i < NIF; i++) {
+        pthread_t t;
+        if (!atomic_load(&g_if[i].greeted) || pthread_create(&t, NULL, say_closing, &g_if[i]) != 0) {
+            atomic_store(&g_if[i].greeted, 0);
+            continue;
+        }
+        pthread_detach(t);
+    }
+    for (int t = 0; t < 30; t++) {
+        int left = 0;
+        for (int i = 0; i < NIF; i++) left += atomic_load(&g_if[i].greeted);
+        if (!left) break;
+        tgc_sleep_ms(10);
+    }
+}
 
 static void wake_and_wait(int started) {
     /* wake the threads out of their blocking calls; bounded */
@@ -1670,6 +1705,7 @@ int main(int argc, char **argv) {
         } else started |= 1 << (i + NIF);
     }
     while (!g_term) tgc_sleep_ms(200);
+    closing_all();
     wake_and_wait(started);
     lg('I', "stopped");
     _exit(0);

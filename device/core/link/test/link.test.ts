@@ -522,6 +522,24 @@ describe("core.link", { timeout: 60_000 }, () => {
     assert.equal(p.exitCode, 0);
   });
 
+  test("stopping, it tells a greeted client to reconnect (Closing): requests fail at once, not at their timeout", async () => {
+    const r = makeRoot();
+    const p = startLink(r);
+    const l = await connect(r);
+    await l.hello(Role.WEB_APP, "test", 4000);
+    const events: string[] = [];
+    l.onEvent((e) => events.push(e.$case));
+    p.kill("SIGTERM");
+    await new Promise((ok) => p.on("exit", ok));
+    await until(() => !!l.lost, 2000, "the link marked lost");
+    assert.match(l.lost!.message, /the server stops/);
+    assert.deepEqual(events, ["closing"]);
+    const t0 = Date.now();
+    await assert.rejects(l.status(5000), /control link is gone/);
+    assert.ok(Date.now() - t0 < 500);
+    await l.close();
+  });
+
   test("one link at a time", async () => {
     const r = makeRoot();
     startLink(r);

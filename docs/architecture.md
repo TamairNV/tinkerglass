@@ -406,11 +406,18 @@ for everything a user sees or changes; ADB stays for what needs a root shell.
 Two transports, the same frames and the same handler (events included):
 
 - **USB**: control 0 and 1 of the tinkerglass USB mode, while a session runs.
-- **ADB**: the host pushes its own bundle's `tinkerglass_link` to the temp folder (above) and runs
-  `tinkerglass_link --stdio` over an ADB shell without a terminal (WebADB's shell protocol v2 in
-  the web app, `adb shell -T` in `tg`; [adblink.ts](../host/core/src/adblink.ts)). It serves one
-  client on stdin and stdout, logs only to the tinkerglass log and exits when stdin closes. It
-  needs no session and works with nothing installed, a broken install or an older one (0.1.1 to
+- **ADB**: the host pushes its own bundle's `tinkerglass_link` to the temp folder (above) and starts
+  `tinkerglass_link --socket <name>` (a random name) in an ADB shell it keeps open
+  ([adblink.ts](../host/core/src/adblink.ts)). The server removes other builds' `host-*` folders,
+  listens on the abstract Unix socket `@<name>`, prints `listening <name>` and serves the one
+  client that connects: `tg` through `adb forward tcp:0 localabstract:<name>` (removed again when
+  it is done), the web app through WebADB's own socket to `localabstract:<name>`. It exits when
+  that client leaves, when nobody connects within `limits.link_accept_ms`, or when its shell's
+  stdin closes (the host or its adb went away), so it is never left behind; a second client is
+  refused. Not stdin and stdout: Windows' `adb.exe` treats them as text (its stdin stops at 0x1a,
+  stdout turns LF into CRLF), a forwarded socket does not. It logs one line per client (its name,
+  `adb`, its protocol) plus refusals and errors. It needs no session and works with nothing
+  installed, a broken install or an older one (0.1.1 to
   0.3.0 kept their data in `/data/vendor/tinkerglass`: it reads that tree when it is the only
   one, or when 0.3.0 or older is installed, as after a downgrade or a rollback). Requests that need a session (`reload`, `power`, a `set_config` that applies) answer
   `CODE_NO_UI` without one.

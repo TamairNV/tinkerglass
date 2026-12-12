@@ -45,7 +45,7 @@ manifests, plans an install and transfers an extracted staging tree with a line-
   run/hub/                              the hub's socket and lock; imu_on (kept until a stop
                                        of the MCU attitude stream is confirmed)
   uploads/<uuid>/                       one install's upload
-/data/local/tmp/tinkerglass/            temp folder (`paths.tmp`), emptied once per boot (below)
+  tmp/                                  temp folder (`paths.tmp`), emptied once per boot (below)
 /cache/upgrade_test/                    derived state, re-planted by every boot start:
   upgrade_info                          upgrade_tag:client_saved_cmd_size + its value
   UP_INFO_BLK_UP_TEST_SAVED_CMD         the fixed command line init gets
@@ -80,14 +80,16 @@ data, state, log) and removes it. Libraries keep the default `/vendor` label (`v
 which `dji_services` may map and execute. Labels are set on our own files at install time; no
 policy or `file_contexts` file is edited.
 
-The temp folder `/data/local/tmp/tinkerglass` holds what the ADB shell runs from outside
-`/vendor`: a host's control server (`host-<sha16>/tinkerglass_link`, one folder per build, pushed
-only when missing) and `tgd`'s copy of itself for an uninstall (`tgd.<pid>`). One accessor,
-`tgc_tmp_dir`, owns it: the first call after a boot (a `.boot` marker with the kernel's boot id,
-under a `flock`) empties it, keeping the running program's own file. Rule: a host starts its
-server before it writes anything else there, so that cleanup never removes a file in use. Only an
-uninstall with `--purge` removes the folder. The session never uses it (`dji_services` may not
-write `/data/local/tmp`). The host still runs a copy of a leftover `tgd` from
+The temp folder `/data/tinkerglass/tmp` holds what the ADB shell runs from outside `/vendor`: a
+host's control server (`host-<sha16>/tinkerglass_link`, one folder per build, pushed only when
+missing; `adb push` creates the folders, with whatever mode and the `file_contexts` label, which
+is the data tree's: the tree check does not look at `tmp`, and the next commit repairs
+`/data/tinkerglass` itself) and `tgd`'s copy of itself for an uninstall (`tgd.<pid>`). It is not
+mapped to the tree of 0.3.0 and older (`tgc_legacy_data`). One accessor, `tgc_tmp_dir`, owns it:
+the first call after a boot (a `.boot` marker with the kernel's boot id, under a `flock`) empties
+it, keeping the running program's own file. Rule: a host starts its server before it writes
+anything else there, so that cleanup never removes a file in use. Every uninstall removes it (it
+is not user data). The session never uses it. The host still runs a copy of a leftover `tgd` from
 `/data/local/tmp/tinkerglass-tgd.<hex>` to uninstall it, and every uninstall removes
 `/data/local/tmp/tinkerglass-*` (such copies, and the `tinkerglass-dev` dir of earlier dev tools).
 

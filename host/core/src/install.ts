@@ -356,7 +356,7 @@ export async function uninstall(dev: Device, purge: boolean, log: (s: string) =>
 }
 
 /** Copies of a leftover's tgd from a cut-off run, and the `tinkerglass-dev` dir of earlier dev
- *  tools. Not the temp folder (`tinkerglass/`, emptied by its own rule): a host's server runs there. */
+ *  tools. */
 async function removeLocalTmp(dev: Device): Promise<void> {
   await dev.sh(`rm -rf ${LOCAL_TMP}/tinkerglass-*`).catch(() => null);
 }

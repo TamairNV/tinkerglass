@@ -673,8 +673,9 @@ int cmd_uninstall(int purge) {
         if (left) tgc_log('I', "tgd", "%d busy version(s) stay on /vendor until idle", left);
     }
 
-    /* user config and data stay unless purged; state, run and uploads go */
-    const char *gone[] = { TG_PATH_STATE, TG_PATH_RUN, TG_PATH_UPLOADS };
+    /* user config and data stay unless purged; state, run, uploads and the temp folder go (this
+     * tgd may run from there: its inode stays) */
+    const char *gone[] = { TG_PATH_STATE, TG_PATH_RUN, TG_PATH_UPLOADS, TG_PATH_TMP };
     for (size_t i = 0; i < sizeof gone / sizeof gone[0]; i++) {
         char p[TGC_PATH_MAX];
         tgc_path(p, sizeof p, gone[i]);
@@ -685,8 +686,6 @@ int cmd_uninstall(int purge) {
         tgc_path(p, sizeof p, TG_PATH_DATA_ROOT);
         tgc_rm_rf(p);
         tgc_path(p, sizeof p, TG_PATH_LEGACY_DATA_ROOT);
-        tgc_rm_rf(p);
-        tgc_path(p, sizeof p, TG_PATH_TMP);     /* this tgd may run from there: its inode stays */
         tgc_rm_rf(p);
     } else {
         tgc_log('I', "tgd", "uninstalled (config and data kept)");

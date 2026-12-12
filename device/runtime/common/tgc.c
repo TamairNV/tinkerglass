@@ -19,7 +19,9 @@ static volatile int g_legacy_data;   /* tgc_legacy_data: the data tree is the on
 char *tgc_path(char *out, size_t n, const char *abs) {
     char mapped[TGC_PATH_MAX];
     size_t l = sizeof TG_PATH_DATA_ROOT - 1;
-    if (g_legacy_data && !strncmp(abs, TG_PATH_DATA_ROOT, l) && (abs[l] == '/' || !abs[l])) {
+    size_t t = sizeof TG_PATH_TMP - 1;       /* the temp folder is the host's, whatever is installed */
+    int tmp = !strncmp(abs, TG_PATH_TMP, t) && (abs[t] == '/' || !abs[t]);
+    if (g_legacy_data && !tmp && !strncmp(abs, TG_PATH_DATA_ROOT, l) && (abs[l] == '/' || !abs[l])) {
         snprintf(mapped, sizeof mapped, "%s%s", TG_PATH_LEGACY_DATA_ROOT, abs + l);
         abs = mapped;
     }

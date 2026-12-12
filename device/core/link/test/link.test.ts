@@ -565,7 +565,7 @@ describe("core.link --stdio (the host's server over ADB)", { timeout: 60_000 }, 
     await sleep(700);
     writeFileSync(join(r.dir, "data/tinkerglass/config/quick.conf"), "on=0\n");
     await until(() => seen.some((e) => e.$case === "config" && e.value.mod === "quick"), 3000, "the config event");
-    assert.ok(existsSync(join(r.dir, "data/local/tmp/tinkerglass/.boot")), "the temp folder, through tgc_tmp_dir");
+    assert.ok(existsSync(join(r.dir, "data/tinkerglass/tmp/.boot")), "the temp folder, through tgc_tmp_dir");
     assert.match(readFileSync(join(r.dir, "data/tinkerglass/log/tinkerglass.log"), "utf8"), /stdio: hello from "tg test" \(role 3, protocol \d+\)/);
     const t0 = Date.now();
     await l.close();
@@ -630,7 +630,7 @@ describe("core.link --stdio (the host's server over ADB)", { timeout: 60_000 }, 
 
   test("the temp folder is emptied once per boot by the first of our programs, which keeps itself", async () => {
     const r = makeRoot();
-    const tmp = join(r.dir, "data/local/tmp/tinkerglass"), own = join(tmp, "host-0123456789abcdef");
+    const tmp = join(r.dir, "data/tinkerglass/tmp"), own = join(tmp, "host-0123456789abcdef");
     mkdirSync(own, { recursive: true });
     copyFileSync(LINK, join(own, "tinkerglass_link"));
     execFileSync("chmod", ["755", join(own, "tinkerglass_link")]);

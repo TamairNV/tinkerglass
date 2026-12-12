@@ -24,7 +24,7 @@
 #define TG_PATH_LOG "/data/tinkerglass/log"
 #define TG_PATH_RUN "/data/tinkerglass/run"
 #define TG_PATH_UPLOADS "/data/tinkerglass/uploads"
-#define TG_PATH_TMP "/data/local/tmp/tinkerglass"
+#define TG_PATH_TMP "/data/tinkerglass/tmp"
 #define TG_PATH_UI_BINARY "/system/bin/dji_glasses"
 #define TG_PATH_DJI_LIB_DIR "/system/lib64"
 #define TG_PATH_SHELL "/system/bin/sh"

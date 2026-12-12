@@ -29,8 +29,8 @@ char *tgc_join(char *out, size_t n, const char *dir, const char *name);
  * again at each call. 1 when mapped. */
 int tgc_legacy_data(void);
 
-/* The temp folder (paths.tmp): the one place the ADB shell may write and execute under enforcing
- * SELinux. Every user gets its path here. The first of our processes that asks after a boot empties
+/* The temp folder (paths.tmp): what the ADB shell runs from outside /vendor (a host's server, tgd's
+ * copy of itself). Never mapped to the legacy tree. Every user gets its path here. The first of our processes that asks after a boot empties
  * it (under a lock; its own program is kept if it lives inside), so a host starts its server (which
  * asks at once) before it writes anything else there. 0, or -1 with errno. */
 int tgc_tmp_dir(char *out, size_t n);

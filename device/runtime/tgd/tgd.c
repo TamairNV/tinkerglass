@@ -337,7 +337,7 @@ static void usage(void) {
 
 /* Rollback and uninstall may need to remove the very binary running the command.
  * Leave it before changing the install, not by exempting our own PID from pruning. The copy goes to
- * the temp folder: the ADB shell, which runs these, may execute programs only there under enforcing. */
+ * the temp folder. */
 static int leave_vendor_image(char **argv) {
     char exe[TGC_PATH_MAX], root[TGC_PATH_MAX], tmp[TGC_PATH_MAX], copy[TGC_PATH_MAX + 32];
     ssize_t len = readlink("/proc/self/exe", exe, sizeof exe);

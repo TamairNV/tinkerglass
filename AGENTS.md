@@ -80,7 +80,7 @@ cd host/web && npx svelte-kit sync && npx svelte-check --tsconfig ./tsconfig.jso
 | A mod interposing `open`/`openat` etc. | build it with `"cflags": ["-U_FORTIFY_SOURCE"]` (bionic's fortify overloads clash) |
 | `EP_VERSION` | is the PC Display wire protocol version; the build version is `TG_BUILD_VERSION` |
 | Control protocol (`contract/tinkerglass-control.proto`) | change the schema, then `./tg dev proto`: regenerates nanopb (`device/core/link/gen`) and ts-proto (`host/core/src/gen`, via buf from `node_modules`, no protoc); never edit `gen/`. After a release the schema is frozen: a change needs a new `Protocol` value (`./tg dev proto --check-bump`; docs/architecture.md, "Control link") |
-| `/data/local/tmp/tinkerglass` | the temp folder, emptied once per boot by the first `tgc_tmp_dir` call: a host starts its server (`tinkerglass_link --stdio`) before it writes anything else there |
+| `/data/tinkerglass/tmp` | the temp folder, emptied once per boot by the first `tgc_tmp_dir` call: a host starts its server (`tinkerglass_link --stdio`) before it writes anything else there |
 | PC Display bridge protocol | the schema is eyepiece-pc's `contract/eyepiece-rpc.proto`: change it there, copy it to the external PC Display checkout, then run `./tg dev proto-mod --dir=<pcdisplay checkout>` (needs `pip install nanopb==0.4.9.1 grpcio-tools`); never edit `bridge/gen`. Bridge host tests: `bash <pcdisplay checkout>/bridge/tests/run.sh` (Linux, gcc) |
 | Mods in `dji_glasses` | no constructors (init in `tg_mod_init`), no blocking on UI threads, children must not inherit `LD_PRELOAD` |
 | `dji_glasses`' children inherit `LD_PRELOAD` | exported hooks must resolve the real function lazily (see `core.display`) |

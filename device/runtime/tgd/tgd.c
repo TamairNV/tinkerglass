@@ -72,7 +72,7 @@ static void status_json(const tinkerglass_control_v1_TgdStatus *st) {
     }
     printf("]");
     j_bool("boot_start_installed", st->boot_start_installed);
-    j_tri("boot_trigger", st->has_boot_trigger, st->boot_trigger);
+    j_bool("boot_trigger", st->boot_trigger);
     j_bool("armed", st->armed);
     j_bool("disabled", st->disabled);
     printf(",\"attempts\":%u,\"attempts_max\":%u", (unsigned)st->attempts, (unsigned)st->attempts_max);

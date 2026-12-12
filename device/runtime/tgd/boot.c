@@ -215,13 +215,6 @@ int boot_trigger_present(void) {
     return ok;
 }
 
-int boot_trigger_readable(void) {
-    char bp[TGC_PATH_MAX], tp[TGC_PATH_MAX];
-    block_path(bp, sizeof bp);
-    tag_path(tp, sizeof tp);
-    return !((access(bp, R_OK) < 0 && errno == EACCES) || (access(tp, R_OK) < 0 && errno == EACCES));
-}
-
 int boot_trigger_ensure(void) {
     return boot_trigger_present() ? 0 : boot_trigger_plant();
 }

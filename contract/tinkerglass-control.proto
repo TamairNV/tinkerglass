@@ -161,7 +161,7 @@ message TgdStatus {
   string tree = 9;                  // the first problem in the directory tree
   bool ram = 10;                    // a RAM try is mounted over the vendor root
   bool boot_start_installed = 11;
-  optional bool boot_trigger = 12;  // the /cache trigger is planted; absent: not readable here
+  bool boot_trigger = 12;           // the /cache trigger is planted
   bool armed = 13;
   bool disabled = 14;               // the kill switch (`tgd safe on`)
   uint32 attempts = 15;             // failed boot starts in a row

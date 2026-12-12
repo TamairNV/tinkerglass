@@ -207,8 +207,7 @@ void tgd_status_fill(tgd_status *st) {
 
     P(p, TG_PATH_BOOT_RC);
     st->boot_start_installed = tgc_exists(p);
-    st->has_boot_trigger = boot_trigger_readable();     /* not from the ADB shell under enforcing */
-    st->boot_trigger = st->has_boot_trigger && boot_trigger_present();
+    st->boot_trigger = boot_trigger_present();
     PJ(p, TG_PATH_STATE, TG_FILE_ARMED);
     st->armed = tgc_exists(p);
     PJ(p, TG_PATH_STATE, TG_FILE_DISABLED);

@@ -20,13 +20,19 @@
 /* Print {"ok":false,"error":...} and return 1. */
 int tgd_fail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
+/* The status as the control protocol has it (TgdStatus); error set when the state is not
+ * readable from this domain (state.c). */
+struct _tinkerglass_control_v1_TgdStatus;
+void tgd_status_fill(struct _tinkerglass_control_v1_TgdStatus *st);
+/* "boot" or "start" for a SessionMode, as run/session has it; "" for none. */
+const char *tgd_session_mode(int mode);
 /* Load the index of the current version. 0 ok. */
 int tgd_load_current(idx_t *x, char *err, int errlen);
 /* Name of the directory `current` points to (no path), "" if there is none. -1 if unreadable. */
 int tgd_current_dir(char *out, int n);
 /* Build properties joined, for the "build changed since install" check. */
 void tgd_build_id(char *out, int n);
-/* 1 while the vendor root is the RAM install tmpfs (install.c). */
+/* 1 while the vendor root is the RAM install tmpfs (state.c). */
 int tgd_is_ram(void);
 int tgd_lock_vendor(int flags);
 int tgd_session_healthy(const char *dir);

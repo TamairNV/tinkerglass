@@ -15,7 +15,8 @@
 //
 // Compatibility: field numbers are permanent, unknown fields are skipped, and new requests and
 // replies are new oneof members (a server answers a request it does not know with
-// CODE_UNKNOWN_REQUEST). `protocol` changes only for an incompatible change of meaning.
+// CODE_UNKNOWN_REQUEST). `protocol` changes only for an incompatible change of meaning; a client
+// that needs a newer one than Welcome says uses ADB, which can update the goggles.
 // Copies of this file live in other programs (eyepiece-pc's contract/); change it here first.
 syntax = "proto3";
 
@@ -23,7 +24,8 @@ package tinkerglass.control.v1;
 
 enum Protocol {
   PROTOCOL_UNSPECIFIED = 0;
-  PROTOCOL_V1 = 1;                  // this file
+  PROTOCOL_V1 = 1;                  // tinkerglass 0.1.1 to 0.2.0
+  PROTOCOL_V2 = 2;                  // this file: tgd's status and the disk usage typed, not as text
 }
 
 message ClientMessage {
@@ -144,10 +146,97 @@ message GetStatus {}
 
 message Status {
   string version = 1;               // the running tinkerglass build
-  string session = 2;               // "boot" or "start" (how the session was started)
-  bool healthy = 3;                 // the session's health check passed
   repeated App apps = 4;            // the installed app entries (menu entries with a program)
-  string tgd = 5;                   // `tgd status`: the full status as tgd's JSON (one line)
+  TgdStatus tgd_status = 6;         // `tgd status`; the session's mode and health: session.info
+  reserved 2, 3;                    // V1: the session's mode as text, and whether it is healthy
+  reserved 5;                       // V1: tgd_status as tgd's JSON line
+  reserved "session", "healthy", "tgd";
+}
+
+// `tgd status`: the values of its JSON line, "" where the JSON has null.
+message TgdStatus {
+  string tgd = 2;                   // tgd's build
+  bool installed = 3;
+  string version = 4;               // the installed version
+  string dir = 5;                   // its directory under the vendor root
+  string index_error = 6;           // `current` points to a version whose index does not load
+  repeated InstalledMod mods = 7;
+  repeated string other_versions = 8; // version dirs besides the current one (a previous one)
+  string tree = 9;                  // the first problem in the directory tree
+  bool ram = 10;                    // a RAM try is mounted over the vendor root
+  bool boot_start_installed = 11;
+  optional bool boot_trigger = 12;  // the /cache trigger is planted; absent: not readable here
+  bool armed = 13;
+  bool disabled = 14;               // the kill switch (`tgd safe on`)
+  uint32 attempts = 15;             // failed boot starts in a row
+  uint32 attempts_max = 16;
+  UsbMode usb = 17;
+  BuildId build = 18;
+  string last_boot = 19;
+  string last_crash = 20;           // "…; suspect=<mod>; …"
+  Battery battery = 21;             // absent while no report was read
+  TgdSession session = 22;
+  string stock_ui = 23;             // init's state of the stock UI service
+  optional bool vendor_ro = 24;     // absent: unknown
+}
+
+message InstalledMod {
+  string id = 1;
+  string version = 2;
+  ModKind kind = 3;
+}
+
+enum ModKind {
+  MOD_KIND_UNSPECIFIED = 0;
+  MOD_KIND_CORE = 1;                // part of tinkerglass (core.*), installed with every version
+  MOD_KIND_MOD = 2;
+}
+
+message UsbMode {
+  bool enabled = 1;                 // the setting, applied at boot start
+  bool active = 2;                  // the goggles are in the mode now
+}
+
+message BuildId {
+  string current = 1;               // the firmware's build properties now
+  string installed = 2;             // as they were at install
+}
+
+message Battery {
+  uint32 soc = 1;                   // %
+  bool charging = 2;
+  int32 temp_c10 = 3;               // tenths of °C
+}
+
+message TgdSession {
+  bool running = 1;
+  SessionInfo info = 2;             // run/session; absent while none runs
+  LoaderHealth health = 3;          // run/health; absent while none runs, or before the first report
+}
+
+// run/session, written by tgd at each start of the UI and at the health check.
+message SessionInfo {
+  SessionMode mode = 1;
+  int32 tgd_pid = 2;
+  int32 ui_pid = 3;                 // the modded UI tgd started last
+  int64 started_ms = 4;             // device epoch ms of that start (once healthy: of the check)
+  bool healthy = 5;                 // tgd's health check passed
+  string dir = 6;                   // the version dir the UI was started from
+}
+
+enum SessionMode {
+  SESSION_MODE_UNSPECIFIED = 0;
+  SESSION_MODE_BOOT = 1;            // started at power-on (`tgd boot`)
+  SESSION_MODE_START = 2;           // started from a host or the menu (`tgd start`)
+}
+
+// run/health, the loader's report from inside the UI.
+message LoaderHealth {
+  int32 pid = 1;                    // the UI it is from
+  int32 loaded = 2;                 // modules loaded
+  int32 expected = 3;               // modules to load; -1: not told
+  int64 frames = 4;                 // frames the UI drew; -1: no display service
+  int32 seconds = 5;                // since the UI started
 }
 
 message App {
@@ -269,11 +358,21 @@ message FileWritten {
   uint64 size = 1;                  // bytes written so far
 }
 
-// The mounted file systems and their space, as `df -k` prints it.
+// The mounted block devices and their space.
 message GetDiskUsage {}
 
 message DiskUsage {
-  string df = 1;
+  reserved 1;                       // V1: the mounts as `df -k` text
+  reserved "df";
+  repeated Mount mounts = 2;
+}
+
+message Mount {
+  string device = 1;                // "/dev/block/…"
+  string path = 2;                  // where it is mounted
+  uint64 total_kb = 3;
+  uint64 used_kb = 4;
+  uint64 avail_kb = 5;
 }
 
 // ---- events -----------------------------------------------------------------------------------

@@ -42,7 +42,7 @@ test("losing a control link cannot fall back to another pair of goggles' ADB set
     onEvent(fn: (event: LinkEvent) => void) { emit = fn; }
     can() { return false; }
     async close() {}
-    async status() { return { tgd: '{"ok":true,"installed":true}' }; }
+    async status() { return { tgdStatus: { installed: true, mods: [], otherVersions: [] } }; }
     async getConfig() { return { mods: [{ mod: "network", values: [{ key: "ap_psk", value: "fixture-b" }] }] }; }
   }
   class Usb {

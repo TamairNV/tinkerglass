@@ -389,13 +389,20 @@ regenerates both, while `./tg dev proto --ts-only` regenerates only TypeScript u
 CI checks the generated TypeScript against the committed files. It is what a client uses
 for everything a user sees or changes; ADB stays for what needs a root shell.
 
+Versions: `Welcome.protocol` is the server's protocol (`PROTOCOL_V1` in 0.1.1 to 0.2.0, now V2:
+tgd's status and the disk usage typed instead of as text, the session's mode and health only in
+tgd's status). A client that needs a newer one than the goggles answer with does not use the
+link: the web app stays on ADB, which every version keeps on (also in the USB mode), and offers
+nothing but the update until a newer tinkerglass runs. So the protocol changes without compatibility code; only goggles have to be updatable, not
+old clients served.
+
 | Request | What it does |
 |---|---|
-| `status` | the session, the apps, and tgd's own status (`tgd status`, as JSON) |
+| `status` | the build, the apps, and tgd's own status (`TgdStatus`, with the session's mode and health in `session.info`): core.link links tgd's `state.c` and fills it with the same function `tgd status` prints as JSON for ADB. Typed throughout: `run/session` and the loader's `run/health` as `SessionInfo` and `LoaderHealth` (the JSON keeps their lines, printed from the same struct), a mod's kind and the session's mode as enums; text where it is meant for people (the last boot and crash) or is another program's word (init's state of the stock UI) |
 | `get_config` / `set_config` | a mod's settings, through the one writer (below); with `apply`, a change that is not live reloads the UI |
 | `read_file` / `write_file` | any file the session may read; writes anywhere but `/system` and `/vendor`, whole files only (next to it, renamed at the end) — nothing is restricted beyond what prevents an accident: ADB is root anyway |
 | `get_schema` | one mod's settings as the schema has them (type, label, choices, range, default, live): enough to show them without its `mod.json` (eyepiece-pc does) |
-| `disk_usage` | `df -k` of the mounted block devices |
+| `disk_usage` | the mounted block devices and their space |
 | `reload` | a fresh UI with the mods (`run/reload.req`) |
 | `launch` | an app, as a tap in the menu starts it (below) |
 | `power` | reboot, or switch off as the power button does: the session does it, as for `tgd power` (`run/power.req`; it stops the apps, the hub and the link first, so the answer comes before the link closes; `CODE_NO_UI` when no session runs). No capability: older goggles answer `CODE_UNKNOWN_REQUEST` |
@@ -414,7 +421,7 @@ elsewhere then shows as stopped, not as the last sighting. An ADB transport is r
 neither answers, the connection is lost: the overview says so and offers Reconnect. The goggles
 coming back on USB, or that button, picks them up again — the link if the mods answer, else ADB.
 
-The status also carries the goggles' own battery (`tgd`'s JSON, so `tg status`, the web app's chip
+The status also carries the goggles' own battery (`tgd status`, so `tg status`, the web app's chip
 and every link client see it). Its only source is the pack's MCU: dji_sys logs its report about
 every two seconds (`DUSS7F ... real_soc:97,bat_on_charge:0,...,temperature:250,...`), and `tgd`
 parses the tail of that log — there is no `/sys/class/power_supply` and no battery service on this

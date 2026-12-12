@@ -50,6 +50,7 @@
 #include "tg_request.h"
 #include "tgc.h"
 #include "tinkerglass-control.pb.h"
+#include "tgd.h"
 
 #ifndef TG_BUILD_VERSION
 #define TG_BUILD_VERSION "dev"
@@ -309,34 +310,12 @@ out:
     pthread_mutex_unlock(&g_launch_mu);
 }
 
-static long session_field(const char *s, const char *key, char *word, size_t n) {
-    char k[32];
-    snprintf(k, sizeof k, "%s=", key);
-    const char *f = strstr(s, k);
-    if (!f) return -1;
-    f += strlen(k);
-    if (word) {
-        size_t l = strcspn(f, " \n");
-        if (l >= n) l = n - 1;
-        memcpy(word, f, l);
-        word[l] = 0;
-    }
-    return strtol(f, NULL, 10);
-}
-
-static void tgd_status(char *out, size_t n);
-
 static void do_status(response *r) {
     r->which_body = tinkerglass_control_v1_Response_status_tag;
     tinkerglass_control_v1_Status *s = &r->body.status;
     snprintf(s->version, sizeof s->version, "%s", TG_BUILD_VERSION);
-    char p[TGC_PATH_MAX], info[256];
-    tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_SESSION);
-    if (tgc_read(p, info, sizeof info) > 0) {
-        session_field(info, "mode", s->session, sizeof s->session);
-        s->healthy = session_field(info, "healthy", NULL, 0) == 1;
-    }
-    tgd_status(s->tgd, sizeof s->tgd);
+    tgd_status_fill(&s->tgd_status);     /* the same as `tgd status` (tgd's state.c) */
+    s->has_tgd_status = true;
     pthread_mutex_lock(&g_launch_mu);
     static entry e[MAX_ENTRIES];         /* only under g_launch_mu */
     int n = load_entries(e, MAX_ENTRIES);
@@ -349,65 +328,6 @@ static void do_status(response *r) {
         a->ready = pid && ready_pid(e[i].mod) == pid;
     }
     pthread_mutex_unlock(&g_launch_mu);
-}
-
-/* ---- status: tgd's own ------------------------------------------------------------------- */
-
-/* Runs argv (no shell) and keeps its stdout in out; the exit status, -1 if it did not run. */
-static int run_capture(char *const argv[], char *out, size_t n) {
-    int fd[2];
-    if (n) out[0] = 0;
-    if (pipe2(fd, O_CLOEXEC) < 0) return -1;
-    pid_t pid = fork();
-    if (pid < 0) { close(fd[0]); close(fd[1]); return -1; }
-    if (pid == 0) {
-        dup2(fd[1], 1);
-        int dn = open("/dev/null", O_RDWR);
-        if (dn >= 0) { dup2(dn, 0); dup2(dn, 2); }
-        execv(argv[0], argv);
-        _exit(127);
-    }
-    close(fd[1]);
-    size_t len = 0;
-    for (;;) {
-        ssize_t r = read(fd[0], out + len, len + 1 < n ? n - 1 - len : 0);
-        if (r < 0 && errno == EINTR) continue;
-        if (r <= 0) break;
-        len += (size_t)r;
-        if (len + 1 >= n) {             /* too long: drain the rest */
-            char sink[512];
-            while (read(fd[0], sink, sizeof sink) > 0) {}
-            break;
-        }
-    }
-    if (n) out[len < n ? len : n - 1] = 0;
-    close(fd[0]);
-    int st = 0;
-    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
-    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
-}
-
-/* `tgd status`: its one JSON line (the last line that starts with '{'). */
-static void tgd_status(char *out, size_t n) {
-    char tgd[TGC_PATH_MAX];
-    const char *own = getenv("TG_LINK_TGD");          /* host tests: the host build of tgd */
-    if (own && *own) snprintf(tgd, sizeof tgd, "%s", own);
-    else snprintf(tgd, sizeof tgd, "%s/%s", g_version_dir, TG_FILE_TGD);
-    static __thread char buf[16384];
-    char *argv[] = { tgd, "status", NULL };
-    out[0] = 0;
-    if (run_capture(argv, buf, sizeof buf) < 0) return;
-    char *line = NULL;
-    for (char *p = buf; p && *p;) {
-        if (*p == '{') line = p;
-        p = strchr(p, '\n');
-        if (p) p++;
-    }
-    if (!line) return;
-    size_t l = strcspn(line, "\n");
-    if (l >= n) return;                              /* never a cut JSON */
-    memcpy(out, line, l);
-    out[l] = 0;
 }
 
 /* ---- settings ------------------------------------------------------------------------------ */
@@ -669,16 +589,14 @@ static void do_write_file(const tinkerglass_control_v1_WriteFile *q, response *r
     r->body.written.size = size;
 }
 
-/* `df -k` as toybox prints it, for the mounted block devices (statvfs of each mount point) */
+/* The mounted block devices (statvfs of each mount point) */
 static void do_disk_usage(response *r) {
     r->which_body = tinkerglass_control_v1_Response_disk_usage_tag;
-    char *out = r->body.disk_usage.df;
-    size_t cap = sizeof r->body.disk_usage.df, len = 0;
-    len += (size_t)snprintf(out, cap, "Filesystem 1K-blocks Used Available Use%% Mounted on\n");
+    tinkerglass_control_v1_DiskUsage *du = &r->body.disk_usage;
     FILE *f = fopen("/proc/mounts", "re");
     if (!f) return;
     char line[512];
-    while (fgets(line, sizeof line, f) && len + 160 < cap) {
+    while (fgets(line, sizeof line, f) && du->mounts_count < sizeof du->mounts / sizeof du->mounts[0]) {
         char dev[256], mnt[256];
         if (sscanf(line, "%255s %255s", dev, mnt) != 2 || strncmp(dev, "/dev/", 5)) continue;
         struct statvfs v;
@@ -686,8 +604,12 @@ static void do_disk_usage(response *r) {
         unsigned long long fr = v.f_frsize ? v.f_frsize : v.f_bsize;
         unsigned long long total = v.f_blocks * fr / 1024, avail = v.f_bavail * fr / 1024,
                            used = (v.f_blocks - v.f_bfree) * fr / 1024;
-        unsigned pct = total ? (unsigned)((used * 100 + total - 1) / total) : 0;
-        len += (size_t)snprintf(out + len, cap - len, "%s %llu %llu %llu %u%% %s\n", dev, total, used, avail, pct, mnt);
+        tinkerglass_control_v1_Mount *m = &du->mounts[du->mounts_count++];
+        snprintf(m->device, sizeof m->device, "%s", dev);
+        snprintf(m->path, sizeof m->path, "%s", mnt);
+        m->total_kb = total;
+        m->used_kb = used;
+        m->avail_kb = avail;
     }
     fclose(f);
 }
@@ -907,7 +829,7 @@ static void serve(iface *f) {
             atomic_store(&f->topics, 0);
             out.which_body = tinkerglass_control_v1_ServerMessage_welcome_tag;
             tinkerglass_control_v1_Welcome *w = &out.body.welcome;
-            w->protocol = tinkerglass_control_v1_Protocol_PROTOCOL_V1;
+            w->protocol = tinkerglass_control_v1_Protocol_PROTOCOL_V2;
             snprintf(w->version, sizeof w->version, "%s", TG_BUILD_VERSION);
             w->interface = (uint32_t)f->n;
             w->capabilities[w->capabilities_count++] = tinkerglass_control_v1_Capability_CAPABILITY_LAUNCH;
@@ -1013,7 +935,7 @@ int main(int argc, char **argv) {
         lg('E', "another link holds %s; exiting", lock);
         _exit(1);
     }
-    lg('I', "started (protocol %d, build %s)", tinkerglass_control_v1_Protocol_PROTOCOL_V1, TG_BUILD_VERSION);
+    lg('I', "started (protocol %d, build %s)", tinkerglass_control_v1_Protocol_PROTOCOL_V2, TG_BUILD_VERSION);
 
     int started = 0;
     for (int i = 0; i < NIF; i++) {

@@ -1,8 +1,8 @@
 // Watching a session start, shared by `tg` and the web app: what the goggles are doing between
 // `tgd start` and the health check, read from fields tgd's status already has.
 //
-//   run/session  "mode=start tgd=<pid> ui=<pid> started=<epoch ms> healthy=0|1"   (session.info)
-//   run/health   "pid=<pid> loaded=<n> expected=<n> frames=<n> t=<s>"            (session.health)
+//   run/session  the session: its mode, tgd's and the UI's pid, started, healthy   (session.info)
+//   run/health   the loader's report: pid, loaded/expected modules, frames, seconds  (session.health)
 //
 // The loader writes run/health every second until the mods run (all modules loaded, the UI
 // drew), then at 10, 20 and 30 s (contract health_reports_s); tgd decides
@@ -11,14 +11,7 @@
 // waits for tgd's healthy=1.
 import { TGD, device } from "./contract.ts";
 import { retrying, sleep, type Device } from "./device.ts";
-import { isHealthy, type TgdStatus } from "./tgd.ts";
-
-/** "a=1 b=2" → { a: 1, b: 2 } (numbers only; anything else is left out) */
-export function kv(line: string | null | undefined): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const m of (line ?? "").matchAll(/([a-z_]+)=(-?\d+)/g)) out[m[1]] = Number(m[2]);
-  return out;
-}
+import { fromJson, isHealthy, type TgdJson, type TgdStatus } from "./tgd.ts";
 
 export interface SessionView {
   running: boolean;
@@ -32,11 +25,10 @@ export interface SessionView {
 }
 
 export function sessionView(s: TgdStatus | null): SessionView {
-  const info = kv(s?.session.info), h = kv(s?.session.health);
-  const ui = info.ui > 0 ? info.ui : null;
-  const report = ui !== null && h.pid === ui && "loaded" in h && "expected" in h
-    ? { loaded: h.loaded, expected: h.expected, frames: h.frames ?? -1, t: h.t ?? 0 } : null;
-  return { running: !!s?.session.running, ui, started: info.started ?? null, healthy: isHealthy(s), report };
+  const info = s?.session.info, h = s?.session.health;
+  const ui = info && info.uiPid > 0 ? info.uiPid : null;
+  const report = ui !== null && h && h.pid === ui ? { loaded: h.loaded, expected: h.expected, frames: h.frames, t: h.seconds } : null;
+  return { running: !!s?.session.running, ui, started: info?.startedMs ?? null, healthy: isHealthy(s), report };
 }
 
 /** The mods run: tgd's health check passed, or the loader's early report (usually a few
@@ -102,7 +94,7 @@ async function poll(dev: Device, withLog: boolean): Promise<Polled> {
   for (const line of r.out.split("\n")) {
     if (!line.startsWith("{")) continue;
     const j = JSON.parse(line) as Record<string, unknown>;
-    if ("session" in j) status = j as unknown as TgdStatus;
+    if ("session" in j) status = fromJson(j as unknown as TgdJson);
     else if (typeof j.log === "string") log = j.log;
     else if (j.ok === false) throw new Error(String(j.error));
   }
@@ -143,7 +135,7 @@ export async function waitHealthy(dev: Device, o: WatchOpts): Promise<TgdStatus 
       let s: TgdStatus | null = r.status;
       const v = sessionView(s);
       // a reload: the old UI's report still stands until tgd swapped it
-      if (s && ((o.notUi && v.ui === o.notUi) || (o.dir && !s.session.info?.split(/\s+/).includes(`dir=${o.dir}`))))
+      if (s && ((o.notUi && v.ui === o.notUi) || (o.dir && s.session.info?.dir !== o.dir)))
         s = { ...s, session: { ...s.session, info: null, health: null } };
       last = s;
       const phase = sessionPhase(s);

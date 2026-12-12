@@ -6,8 +6,8 @@ import { device as contract, devPath } from "./contract.ts";
 import { shq, type Device } from "./device.ts";
 import { getConfig, setConfig } from "./install.ts";
 import { Capability, FILE_CHUNK, settings, type ControlLink } from "./link.ts";
-import { parseSystemInfo, readSystemInfo, type SystemInfo } from "./sysinfo.ts";
-import { log as tgdLog, status as tgdStatus, type TgdStatus } from "./tgd.ts";
+import { parseMeminfo, readSystemInfo, storageDisks, type SystemInfo } from "./sysinfo.ts";
+import { fromLink, log as tgdLog, status as tgdStatus, type TgdStatus } from "./tgd.ts";
 
 export interface SetResult {
   /** every setting of the mod, as stored (checked against the schema, defaults filled in) */
@@ -53,9 +53,8 @@ export class LinkGoggles implements Goggles {
 
   async status(): Promise<TgdStatus | null> {
     const s = await this.link.status();
-    if (!s.tgd) throw new Error("the control link returned no tgd status (tgd failed on the goggles)");
-    const j = JSON.parse(s.tgd) as TgdStatus & { ok: boolean; error?: string };
-    if (!j.ok) throw new Error(j.error ?? "tgd status failed");
+    if (!s.tgdStatus) throw new Error("tgd did not report its status");
+    const j = fromLink(s.tgdStatus);
     return j.installed ? j : null;
   }
 
@@ -101,8 +100,9 @@ export class LinkGoggles implements Goggles {
 
   async systemInfo(): Promise<SystemInfo> {
     const mem = await this.link.readWhole("/proc/meminfo", 64 * 1024);
-    const df = this.link.can(Capability.FILES) ? await this.link.diskUsage() : "";
-    return parseSystemInfo(`${mem ? new TextDecoder().decode(mem) : ""}@@df\n${df}`);
+    const mounts = this.link.can(Capability.FILES) ? await this.link.diskUsage() : [];
+    const disks = mounts.map((m) => ({ device: m.device, mount: m.path, totalKb: m.totalKb, usedKb: m.usedKb, freeKb: m.availKb }));
+    return { memory: parseMeminfo(mem ? new TextDecoder().decode(mem) : ""), disks: storageDisks(disks) };
   }
 }
 

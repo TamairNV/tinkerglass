@@ -1,6 +1,7 @@
 // Made-up state for looking at every screen without goggles (screenshots, design work).
 // Loaded only by the dev server (`./tg web`, `?demo=<name>` on /app/); builds strip it.
 import { firmwareInfo } from "#core/contract.ts";
+import { SessionMode } from "#core/link.ts";
 import type { TgdStatus } from "#core/tgd.ts";
 import { app } from "./app.svelte.ts";
 import { AdbGoggles } from "#core/goggles.ts";
@@ -36,7 +37,10 @@ function status(p: Partial<TgdStatus> = {}, running = true, healthy = true): Tgd
     ok: true, tgd: "0.1.0", installed: true, version: app.bundle?.meta.version ?? "0.1.0", dir: "v0.1.0", mods, other_versions: [],
     boot_start_installed: true, boot_trigger: false, armed: false, disabled: false, attempts: 0, attempts_max: 2,
     build: { current: "10.00.67.17", installed: "10.00.67.17" }, last_boot: null, last_crash: null,
-    session: running ? { running: true, info: `mode=start tgd=100 ui=200 started=${Date.now() - 40000} healthy=${healthy ? 1 : 0}`, health: "pid=200 loaded=4 expected=4 frames=310 t=30" }
+    session: running ? {
+      running: true, info: { mode: SessionMode.START, tgdPid: 100, uiPid: 200, startedMs: Date.now() - 40000, healthy, dir: "v0.1.0" },
+      health: { pid: 200, loaded: 4, expected: 4, frames: 310, seconds: 30 },
+    }
       : { running: false, info: null, health: null },
     stock_ui: running ? "stopped" : "running", vendor_ro: true, ram: false, tree: null,
     battery: { soc: 82, charging: true, temp_c10: 275 }, ...p,

@@ -6,6 +6,7 @@
   import Install from "#web/components/Install.svelte";
   import Message from "#web/components/Message.svelte";
   import Overview from "#web/components/Overview.svelte";
+  import UpdateRequired from "#web/components/UpdateRequired.svelte";
   import Working from "#web/components/Working.svelte";
 
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
@@ -77,6 +78,8 @@ pnpm install
     <Connect />
   {:else if app.screen === "working"}
     <Working />
+  {:else if app.outdated}
+    <UpdateRequired />
   {:else if app.screen === "install"}
     <Install />
   {:else}

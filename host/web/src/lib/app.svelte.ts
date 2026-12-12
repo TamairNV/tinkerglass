@@ -15,7 +15,7 @@ import { sleep, type Device } from "#core/device.ts";
 import { tgd, isHealthy, suspect, type TgdStatus } from "#core/tgd.ts";
 import { enterUsbMode, install, maybeEnterUsbMode, reloadSession, setBootStart, setSafeMode, startSession, uninstall, type SessionOpts, type SessionResult } from "#core/install.ts";
 import { AdbGoggles, LinkGoggles, dataPath, type Goggles } from "#core/goggles.ts";
-import { Capability, Role, Topic, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
+import { Capability, OutdatedGoggles, Role, Topic, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
 import { isCore } from "#core/mod/manifest.ts";
 import { detectLegacy, type LegacyInstall } from "#core/legacy.ts";
 import { defaultSelection, downgradeFor, updateFor, type Update } from "#core/plan.ts";
@@ -57,6 +57,9 @@ class App {
   dev = $state<WebAdbDevice | null>(null);
   /** the control link on control 0, while the mods run in the tinkerglass USB mode */
   link = $state<ControlLink | null>(null);
+  /** the goggles' link speaks an older control protocol than this app: until an update has
+   *  installed a newer tinkerglass, the app stays on ADB and offers nothing but the update */
+  outdated = $state<{ version: string; protocol: number } | null>(null);
   /** the goggles' USBDevice (the link, ADB and PC Display's video interface share it) */
   usb = $state<USBDevice | null>(null);
   /** status, settings, files, logs: over the link when there is one, else over ADB */
@@ -225,7 +228,14 @@ class App {
   /** Hello on control 0, then the status and settings events. Throws when nothing answers
    *  (the mods are not running). */
   private async openLink(d: USBDevice) {
-    const link = await connectControl(d, 0, Role.WEB_APP, `tinkerglass web app ${SOURCE}`);
+    let link: ControlLink;
+    try {
+      link = await connectControl(d, 0, Role.WEB_APP, `tinkerglass web app ${SOURCE}`);
+    } catch (e) {
+      if (e instanceof OutdatedGoggles) this.outdated = { version: e.version, protocol: e.protocol };
+      throw e;
+    }
+    this.outdated = null;
     this.discardOtherAdb(d);
     this.usb = d;
     this.link = link;
@@ -303,7 +313,7 @@ class App {
     } finally {
       // also when ADB was the only way in (the mods were stopped): in the tinkerglass mode the
       // link takes over once the mods answer
-      if (this.usb && !this.devMode && (own || !this.link)) {
+      if (this.usb && !this.devMode && !this.outdated && (own || !this.link)) {
         if (await this.tinkerglassDevice()) await this.releaseAdb();
         else if (!this.link && this.status?.usb?.active)
           this.log("control link: the tinkerglass USB mode is active but no control interface is granted; staying on ADB");
@@ -608,7 +618,8 @@ class App {
           client: `web ${bundle.meta.version}${SOURCE === "preview" ? ` preview${PREVIEW_PR ? ` #${PREVIEW_PR}` : ""}` : ""}`,
           session: s.session,
           // the mods run: show the overview while tgd's check finishes in the background
-          running: (st) => { this.status = this.bootOffRequested ? { ...st, armed: false } : st; this.finalCheck = true; this.screen = "overview"; },
+          // (no longer outdated: a rollback is noticed again when the link is opened after it)
+          running: (st) => { this.status = this.bootOffRequested ? { ...st, armed: false } : st; this.outdated = null; this.finalCheck = true; this.screen = "overview"; },
         });
         this.status = res.status;
         const u = this.progress!.upload;
@@ -634,20 +645,20 @@ class App {
   /** Over the link: a UI reload of the running session (the goggles do it), then the health
    *  check, watched through the status. */
   private async reloadOverLink(): Promise<SessionResult> {
-    const before = this.status?.session.info ?? "";
+    const before = this.status?.session.info?.uiPid ?? 0;
     await this.link!.reload();
     return this.reloaded(before);
   }
 
   /** After a UI reload over the link: tgd writes a new session line (a new UI pid); wait until
    *  that one passed its health check. The link itself stays (core.link is not restarted). */
-  private async reloaded(before: string): Promise<SessionResult> {
+  private async reloaded(before: number): Promise<SessionResult> {
     const end = Date.now() + 60_000;
     let s: TgdStatus | null = null;
     while (Date.now() < end && this.g) {
       await sleep(1000);
       s = await this.g.status().catch(() => null);
-      if (s?.session.info && s.session.info !== before && isHealthy(s)) return { ok: true, status: s };
+      if (s?.session.info && s.session.info.uiPid !== before && isHealthy(s)) return { ok: true, status: s };
     }
     return { ok: !!s && isHealthy(s), status: s };
   }
@@ -664,7 +675,7 @@ class App {
   /** Change some settings of a mod. A change that is not live reloads the UI: over the link the
    *  goggles start that themselves, over ADB the session is reloaded from here. */
   setConfig = (mod: string, values: Record<string, string>) => this.guard("Saving", async () => {
-    const before = this.status?.session.info ?? "";
+    const before = this.status?.session.info?.uiPid ?? 0;
     const r = await this.g!.setConfig(mod, values);
     if (!r.reload || !this.status?.session.running) return;
     await this.watched("save", "Applying the settings",

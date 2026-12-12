@@ -8,7 +8,7 @@ import { detectLegacy, removeLegacy } from "./legacy.ts";
 import { dirName } from "./mod/manifest.ts";
 import { makePlan, type Plan, type Selection } from "./plan.ts";
 import { requirePermissive } from "./selinux.ts";
-import { kv, sessionView, waitHealthy, type SessionProgress } from "./session.ts";
+import { sessionView, waitHealthy, type SessionProgress } from "./session.ts";
 
 export type Step = "check" | "prepare" | "upload" | "commit" | "start" | "health" | "finish";
 
@@ -294,7 +294,7 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
 async function canSwitch(dev: Device, before: TgdStatus, plan: Plan, ram: boolean, log: (s: string) => void): Promise<boolean> {
   if (!!before.ram !== ram) return false;
   const tgdFile = plan.files.find((f) => f.path === device.files.tgd);
-  const pid = kv(before.session.info).tgd;
+  const pid = before.session.info?.tgdPid;
   if (!tgdFile || !pid) return false;
   const r = await dev.sh(`sha256sum /proc/${pid}/exe 2>/dev/null`);
   const same = r.out.split(/\s/)[0] === tgdFile.entry.sha256;

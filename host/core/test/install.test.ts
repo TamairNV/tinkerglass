@@ -10,7 +10,7 @@ import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } f
 import { device, firmwareInfo } from "../src/contract.ts";
 import { status, tgdOk } from "../src/tgd.ts";
 import { install, reloadSession, setBootMode, startSession, uninstall } from "../src/install.ts";
-import { isRunning, kv, sessionView, watchTiming } from "../src/session.ts";
+import { isRunning, sessionView, watchTiming } from "../src/session.ts";
 import { validateManifest } from "../src/mod/manifest.ts";
 import { FakeGoggles } from "./fake.ts";
 import { tmpDir } from "../../leftovers.ts";
@@ -212,8 +212,8 @@ test("an update switches the running session to the new version, without the sto
   const s = await status(dev);
   assert.equal(s?.version, "0.2.0");
   assert.ok(sessionView(s).ui !== before, "a new UI");
-  assert.ok(kv(first.status?.session.info).tgd > 0);
-  assert.equal(kv(s?.session.info).tgd, kv(first.status?.session.info).tgd, "the same supervisor still runs");
+  assert.ok((first.status?.session.info?.tgdPid ?? 0) > 0);
+  assert.equal(s?.session.info?.tgdPid, first.status?.session.info?.tgdPid, "the same supervisor still runs");
   assert.equal(s?.vendor_ro, true);
 });
 

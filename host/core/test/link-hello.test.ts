@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ServerMessage } from "../src/gen/tinkerglass-control.ts";
-import { ControlLink, Role, frame, type Pipe } from "../src/link.ts";
+import { ControlLink, OutdatedGoggles, PROTOCOL, Protocol, Role, frame, type Pipe, type Welcome } from "../src/link.ts";
 
 const never = () => new Promise<never>(() => {});
 
@@ -35,24 +35,23 @@ test("a status request gives up when nothing answers after the write", async () 
 
 // After the hello, a request is bounded the same way: a write that never completes, or a link
 // that is lost while the request waits, must not leave the caller hanging.
-const welcomeOf = (protocol: number) => frame(ServerMessage.encode({
-  body: { $case: "welcome", value: { protocol, version: "0.2.0-pr-41-ea0ed64", interface: 0, capabilities: [] } },
-}).finish());
+const welcomeOf = (w: Partial<Welcome>) =>
+  frame(ServerMessage.encode({ body: { $case: "welcome", value: { protocol: PROTOCOL, version: "", interface: 0, capabilities: [], ...w } } }).finish());
 
-function linkWith(send: Pipe["send"], recvAfterWelcome: () => Promise<Uint8Array>, protocol = 1) {
+function linkWith(send: Pipe["send"], recvAfterWelcome: () => Promise<Uint8Array>, protocol: number = PROTOCOL) {
   let first = true;
   const pipe: Pipe = {
     send,
-    recv: () => (first ? ((first = false), Promise.resolve(welcomeOf(protocol))) : recvAfterWelcome()),
+    recv: () => (first ? ((first = false), Promise.resolve(welcomeOf({ protocol, version: "9.0.0" }))) : recvAfterWelcome()),
     close: async () => {},
   };
   return new ControlLink(pipe);
 }
 
-test("hello fails when the goggles speak another control protocol", async () => {
-  const link = linkWith(async () => {}, never, 2);
+test("hello fails when the goggles speak a newer control protocol: the app needs an update", async () => {
+  const link = linkWith(async () => {}, never, PROTOCOL + 1);
   await assert.rejects(link.hello(Role.WEB_APP, "test", 200),
-    /tinkerglass 0\.2\.0-pr-41-ea0ed64 with control protocol 2; this app speaks 1/);
+    new RegExp(`tinkerglass 9\\.0\\.0 with control protocol ${PROTOCOL + 1}; this app speaks ${PROTOCOL}: update the app`));
 });
 
 test("a request gives up when its write never completes", async () => {
@@ -76,4 +75,16 @@ test("a request fails as soon as the link is lost", async () => {
   lose(new Error("USB read: stall"));
   await assert.rejects(pending, /control link is gone: USB read: stall/);
   assert.ok(Date.now() - t0 < 1000, "not at the request's timeout");
+});
+
+test("goggles with an older control protocol are refused: they need an update first", async () => {
+  const old = welcomeOf({ protocol: Protocol.V1, version: "0.1.1" });   // as tinkerglass 0.1.1 answers
+  let sent = false;
+  const pipe: Pipe = {
+    send: async () => {},
+    recv: async () => { if (sent) return never(); sent = true; return old; },
+    close: async () => {},
+  };
+  await assert.rejects(new ControlLink(pipe).hello(Role.WEB_APP, "test", 1000),
+    (e: OutdatedGoggles) => e instanceof OutdatedGoggles && e.version === "0.1.1" && e.protocol === 1 && /update the goggles first/.test(e.message));
 });

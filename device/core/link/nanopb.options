@@ -6,11 +6,9 @@ tinkerglass.control.v1.Response.message max_size:200
 tinkerglass.control.v1.Launch.entry max_size:64
 tinkerglass.control.v1.Launch.args max_count:12 max_size:64
 tinkerglass.control.v1.Status.version max_size:48
-tinkerglass.control.v1.Status.session max_size:16
 tinkerglass.control.v1.Status.apps max_count:16
 tinkerglass.control.v1.App.entry max_size:64
 tinkerglass.control.v1.App.label max_size:48
-tinkerglass.control.v1.Status.tgd max_size:12288
 tinkerglass.control.v1.Setting.key max_size:40
 tinkerglass.control.v1.Setting.value max_size:96
 tinkerglass.control.v1.GetConfig.mod max_size:64
@@ -24,7 +22,6 @@ tinkerglass.control.v1.ReadFile.path max_size:256
 tinkerglass.control.v1.FileData.data max_size:12288
 tinkerglass.control.v1.WriteFile.path max_size:256
 tinkerglass.control.v1.WriteFile.data max_size:12288
-tinkerglass.control.v1.DiskUsage.df max_size:4096
 tinkerglass.control.v1.Subscribe.topics max_count:8
 tinkerglass.control.v1.ConfigChanged.mod max_size:64
 tinkerglass.control.v1.Closing.reason max_size:64
@@ -38,3 +35,21 @@ tinkerglass.control.v1.Field.label max_size:64
 tinkerglass.control.v1.Field.default_value max_size:96
 tinkerglass.control.v1.Field.options max_count:12 max_size:64
 tinkerglass.control.v1.Field.unit max_size:12
+tinkerglass.control.v1.TgdStatus.tgd max_size:48
+tinkerglass.control.v1.TgdStatus.version max_size:64
+tinkerglass.control.v1.TgdStatus.dir max_size:128
+tinkerglass.control.v1.TgdStatus.index_error max_size:200
+tinkerglass.control.v1.TgdStatus.mods max_count:64
+tinkerglass.control.v1.TgdStatus.other_versions max_count:8 max_size:64
+tinkerglass.control.v1.TgdStatus.tree max_size:300
+tinkerglass.control.v1.TgdStatus.last_boot max_size:512
+tinkerglass.control.v1.TgdStatus.last_crash max_size:512
+tinkerglass.control.v1.TgdStatus.stock_ui max_size:32
+tinkerglass.control.v1.SessionInfo.dir max_size:64
+tinkerglass.control.v1.InstalledMod.id max_size:64
+tinkerglass.control.v1.InstalledMod.version max_size:64
+tinkerglass.control.v1.BuildId.current max_size:300
+tinkerglass.control.v1.BuildId.installed max_size:300
+tinkerglass.control.v1.DiskUsage.mounts max_count:32
+tinkerglass.control.v1.Mount.device max_size:96
+tinkerglass.control.v1.Mount.path max_size:96

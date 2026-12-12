@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bootStartNote, bootStartPause, bootStartState, bootStartText, lastBoot, stateUnreadable } from "../src/bootstart.ts";
 import { device } from "../src/contract.ts";
-import type { TgdStatus } from "../src/tgd.ts";
-import { isRunning, kv, sessionPhase, sessionView, settleLeft } from "../src/session.ts";
+import { fromJson, kv, type TgdJson, type TgdStatus } from "../src/tgd.ts";
+import { isRunning, sessionPhase, sessionView, settleLeft } from "../src/session.ts";
 
-const st = (p: Partial<TgdStatus> & { info?: string | null; health?: string | null; running?: boolean }): TgdStatus => ({
+// as tgd's JSON has it, read as the hosts read it
+const st = (p: Partial<TgdJson> & { info?: string | null; health?: string | null; running?: boolean }): TgdStatus => fromJson({
   ok: true, tgd: "x", installed: true, other_versions: [], boot_start_installed: true, boot_trigger: true,
   armed: false, disabled: false, attempts: 0, attempts_max: 2, build: { current: "b1", installed: "b1" },
   last_boot: null, last_crash: null, stock_ui: "stopped", vendor_ro: true, ram: false, tree: null,

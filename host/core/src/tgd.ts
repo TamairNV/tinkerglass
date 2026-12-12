@@ -1,6 +1,7 @@
 // Client for the on-device tgd binary (all commands print one JSON object).
 import { TGD, device } from "./contract.ts";
 import { shq, type Device } from "./device.ts";
+import { ModKind, SessionMode, type LoaderHealth, type SessionInfo, type TgdStatus as LinkTgdStatus } from "./gen/tinkerglass-control.ts";
 
 export interface TgdStatus {
   ok: true;
@@ -22,7 +23,8 @@ export interface TgdStatus {
   build: { current: string; installed: string | null };
   last_boot: string | null;
   last_crash: string | null;
-  session: { running: boolean; info: string | null; health: string | null };
+  /** run/session and the loader's run/health; null while no session runs */
+  session: { running: boolean; info: SessionInfo | null; health: LoaderHealth | null };
   stock_ui: string;
   vendor_ro: boolean | null;
   /** RAM try mounted over the vendor root */
@@ -36,6 +38,64 @@ export interface TgdStatus {
   /** the goggles' own battery, from the pack's MCU report (the log line dji_sys keeps);
    * null while no report was read, absent from older tgd versions. `temp_c10`: tenths of °C */
   battery?: { soc: number; charging: boolean; temp_c10: number } | null;
+}
+
+/** The control link's TgdStatus in the shape of tgd's JSON (null where the JSON has null). */
+export function fromLink(s: LinkTgdStatus): TgdStatus {
+  const opt = (v = "") => v || null;
+  return {
+    ok: true,
+    tgd: s.tgd,
+    installed: s.installed,
+    ...(s.installed
+      ? { version: s.version, dir: s.dir, mods: s.mods.map((m) => ({ id: m.id, version: m.version, kind: m.kind === ModKind.CORE ? "core" : "mod" })) }
+      : s.indexError ? { index_error: s.indexError } : {}),
+    tree: opt(s.tree),
+    ram: s.ram,
+    other_versions: s.otherVersions,
+    boot_start_installed: s.bootStartInstalled,
+    boot_trigger: s.bootTrigger ?? null,
+    armed: s.armed,
+    disabled: s.disabled,
+    attempts: s.attempts,
+    attempts_max: s.attemptsMax,
+    usb: { enabled: !!s.usb?.enabled, active: !!s.usb?.active },
+    build: { current: s.build?.current ?? "", installed: opt(s.build?.installed) },
+    last_boot: opt(s.lastBoot),
+    last_crash: opt(s.lastCrash),
+    battery: s.battery ? { soc: s.battery.soc, charging: s.battery.charging, temp_c10: s.battery.tempC10 } : null,
+    session: { running: !!s.session?.running, info: s.session?.info ?? null, health: s.session?.health ?? null },
+    stock_ui: s.stockUi,
+    vendor_ro: s.vendorRo ?? null,
+  };
+}
+
+/** tgd's JSON line, as the ADB shell gets it: run/session and run/health as their text */
+export type TgdJson = Omit<TgdStatus, "session"> & { session: { running: boolean; info: string | null; health: string | null } };
+
+/** "a=1 b=2" → { a: 1, b: 2 } (numbers only; anything else is left out) */
+export function kv(line: string | null | undefined): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const m of (line ?? "").matchAll(/([a-z_]+)=(-?\d+)/g)) out[m[1]] = Number(m[2]);
+  return out;
+}
+
+/** tgd's JSON in the link's shape: the run/session and run/health lines read as tgd reads them */
+export function fromJson(j: TgdJson): TgdStatus {
+  const { running, info, health } = j.session;
+  const i = kv(info), h = kv(health), mode = /mode=(\w+)/.exec(info ?? "")?.[1];
+  return {
+    ...j,
+    session: {
+      running,
+      info: info ? {
+        mode: mode === "boot" ? SessionMode.BOOT : mode === "start" ? SessionMode.START : SessionMode.UNSPECIFIED,
+        tgdPid: i.tgd ?? 0, uiPid: i.ui ?? 0, startedMs: i.started ?? 0, healthy: i.healthy === 1,
+        dir: /dir=(\S+)/.exec(info)?.[1] ?? "",
+      } : null,
+      health: health ? { pid: h.pid ?? 0, loaded: h.loaded ?? 0, expected: h.expected ?? -1, frames: h.frames ?? -1, seconds: h.t ?? 0 } : null,
+    },
+  };
 }
 
 export type TgdResult = { ok: true; [k: string]: unknown } | { ok: false; error: string };
@@ -68,11 +128,11 @@ export async function status(dev: Device): Promise<TgdStatus | null> {
   if (!line) throw new Error(`tgd status: no answer (${r.out.trim().slice(-200) || `exit ${r.code}`})`);
   const j = JSON.parse(line) as TgdResult;
   if (!j.ok) throw new Error(j.error);
-  return j as unknown as TgdStatus;
+  return fromJson(j as unknown as TgdJson);
 }
 const NO_TGD = "TG_NO_TGD";
 
-export const isHealthy = (s: TgdStatus | null) => !!s?.session.running && /healthy=1/.test(s.session.info ?? "");
+export const isHealthy = (s: TgdStatus | null) => !!s?.session.running && !!s.session.info?.healthy;
 
 /** The module the last crash points at, from "…; suspect=<id>; …" */
 export function suspect(s: TgdStatus | null): string | null {

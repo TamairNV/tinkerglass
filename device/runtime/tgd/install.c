@@ -213,12 +213,6 @@ int cmd_leave_ram(void) {
     return 0;
 }
 
-int tgd_is_ram(void) {
-    char root[TGC_PATH_MAX];
-    vendor_root(root, sizeof root);
-    return plat_is_tmpfs(root);
-}
-
 static int verify_stage(const idx_t *x, const char *stage, long long *total, char *err, int errlen) {
     *total = 0;
     for (int i = 0; i < x->nfiles; i++) {

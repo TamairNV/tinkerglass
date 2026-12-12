@@ -35,6 +35,11 @@ int tgc_rm_rf(const char *path);
 int tgc_fsync_dir(const char *dir);
 int tgc_copy_file(const char *src, const char *dst, mode_t mode);
 
+/* The session's line in run/session (tgd writes it) and the loader's report in run/health; `tgd
+ * status` and core.link read them back (state.c) and tgd's JSON prints them again. */
+#define TGC_SESSION_FMT "mode=%s tgd=%d ui=%d started=%lld healthy=%d dir=%s"
+#define TGC_HEALTH_FMT "pid=%d loaded=%d expected=%d frames=%ld t=%d"
+
 /* 1 if a session (tgd start/boot) currently holds the session lock. */
 int tgc_session_running(void);
 

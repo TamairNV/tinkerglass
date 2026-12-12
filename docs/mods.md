@@ -185,6 +185,9 @@ token-enabled proxy on a trusted network; do not expose it publicly if private r
   `"secret": true` (a password) the app's field is a password field and `tg config` hides the
   value unless `--show-secrets`. That only masks it: the config file holds it in plain text,
   mode 0644, readable by any process on the goggles (and over ADB).
+- `color` settings (`"default": "#rrggbb"`) are color pickers in the app; the value is always a complete
+  `#RRGGBB` (stored lowercase), `tg config` and the device refuse anything else. Like `string` settings the
+  goggles' page leaves them out, but they don't count against the six; one can't be named by a `when`.
 - `"when": { "mode": "hotspot", "hotspot_5g": [true] }` shows a setting (on the goggles and in the
   app's form) only while each named setting of the same mod holds that value or one of the listed
   ones, as currently edited. It may name up to four other `bool`, `enum` or `int` settings; values

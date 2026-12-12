@@ -28,6 +28,7 @@ typedef struct {
 struct tg_ui {
     char app[32];
     uint32_t *px;                    /* canvas */
+    const tg_palette *palette;
     ui_font font[TG_FONT_COUNT];
     /* buttons */
     int key_fd[2];

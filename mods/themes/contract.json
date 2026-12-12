@@ -1,0 +1,20 @@
+{
+  "$comment": "Stock-UI recolor facts for zv902 1.0.1600. Stock RGB values exclude external images. Background bitmap offsets are relative to dladdr's image base in libew_gls.so. Their interior opacity is normalized to match the console's opaque surfaces while retaining edge coverage. The palettes are the platform's: contract/palette.json.",
+  "theme_stock": {
+    "menu_background_offset": 111287296,
+    "menu_background_fill": 4061468440,
+    "menu_background_border": 4098049350,
+    "selection_background_offset": 111399824,
+    "selection_background_opacity": 179,
+    "selection_fill": 1711276032,
+    "clut_entries": 256,
+    "accent": 16763904,
+    "background": 1513239,
+    "dialog": 855309,
+    "surface": 3289650,
+    "muted": 7566195,
+    "toolbar": 2303270,
+    "rcnormal": 2302755,
+    "rcfocus": 1579032
+  }
+}

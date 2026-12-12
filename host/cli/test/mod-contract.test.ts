@@ -3,7 +3,7 @@ import { existsSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
-import { genMod, genModHeader, modContractHeader } from "../src/gen.ts";
+import { gen, genMod, genModHeader, modContractHeader } from "../src/gen.ts";
 
 const root = join(import.meta.dirname, "../../..");
 
@@ -60,6 +60,10 @@ test("genMod writes the header into the mod's gen/ and reports drift in check mo
     assert.match(readFileSync(join(dir, "gen/tg_my_mod_contract.h"), "utf8"), /#define TG_MY_MOD_X 1/);
     assert.equal(genMod(dir, "my_mod", true)[0].changed, false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the platform's committed contract headers are current", () => {
+  for (const g of gen(root, true)) assert.equal(g.changed, false, `run ./tg dev build and commit ${g.path}`);
 });
 
 const modId = (dir: string) => (JSON.parse(readFileSync(join(dir, "mod.json"), "utf8")) as { id: string }).id;

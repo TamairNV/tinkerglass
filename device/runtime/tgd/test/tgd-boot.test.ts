@@ -12,7 +12,7 @@ import { TGD, makeRoot, type Root, type StageFile, stage, tgd, read, ctl, until,
 
 describe("config", () => {
   const SETTINGS = ["tinkerglass-settings\t1", "mod\tdemo\tDemo", "enum\tdemo\tcolour\tteal\tColour\tteal|amber", "live\tdemo\tcolour",
-    "int\tdemo\tlevel\t5\tLevel\t0|9|1", "bool\tdemo\ton\t1\tOn"].join("\n") + "\n";
+    "int\tdemo\tlevel\t5\tLevel\t0|9|1", "bool\tdemo\ton\t1\tOn", "color\tdemo\tcard\t#123456\tCard"].join("\n") + "\n";
   const withSettings = (r: Root) => {
     const files: StageFile[] = [
       { path: "bin/tgd", data: "tgd-binary", mode: "0755", label: "exec" },
@@ -29,17 +29,24 @@ describe("config", () => {
   test("get: the schema's defaults; set: checked, merged, atomic; says when a reload is needed", () => {
     const r = makeRoot();
     withSettings(r);
-    assert.deepEqual(tgd(r, "config", "get", "demo").config, { colour: "teal", level: "5", on: "1" });
+    assert.deepEqual(tgd(r, "config", "get", "demo").config, { colour: "teal", level: "5", on: "1", card: "#123456" });
     const conf = join(r.dir, "data/tinkerglass/config/demo.conf");
     writeFileSync(conf, "kept=yes\n");
     let res = tgd(r, "config", "set", "demo", "colour=amber");
     assert.deepEqual([res.ok, res.reload], [true, false], "a live setting");
     res = tgd(r, "config", "set", "demo", "level=42", "on=off");
     assert.deepEqual([res.ok, res.reload], [true, true]);
-    assert.deepEqual(res.config, { colour: "amber", level: "9", on: "0" }, "clamped, bool words understood");
+    assert.deepEqual(res.config, { colour: "amber", level: "9", on: "0", card: "#123456" }, "clamped, bool words understood");
     assert.equal(readFileSync(conf, "utf8"), "kept=yes\ncolour=amber\nlevel=9\non=0\n");
-    writeFileSync(conf, "colour=purple\nlevel=x\n");
-    assert.deepEqual(tgd(r, "config", "get", "demo").config, { colour: "teal", level: "5", on: "1" }, "bad stored values read as the defaults");
+    const beforeInvalidColor = readFileSync(conf, "utf8");
+    res = tgd(r, "config", "set", "demo", "card=#123456789");
+    assert.equal(res.ok, false);
+    assert.match(String(res.error), /Invalid argument/);
+    assert.equal(readFileSync(conf, "utf8"), beforeInvalidColor, "malformed colors are rejected before the atomic write");
+    res = tgd(r, "config", "set", "demo", "card=#ABCDEF");
+    assert.equal((res.config as { card: string }).card, "#abcdef", "a color is stored in lower case");
+    writeFileSync(conf, "colour=purple\nlevel=x\ncard=#12345\n");
+    assert.deepEqual(tgd(r, "config", "get", "demo").config, { colour: "teal", level: "5", on: "1", card: "#123456" }, "bad stored values read as the defaults");
     res = tgd(r, "config", "set", "demo", "ghost=1");
     assert.equal(res.ok, false);
     assert.match(String(res.error), /no setting "ghost"/);

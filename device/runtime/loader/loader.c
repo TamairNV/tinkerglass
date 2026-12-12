@@ -74,17 +74,29 @@ static int host_cfg_for(const char *mod_id, const char *mod, const char *key, ch
     return outlen > 0 ? tgc_cfg_get(mod ? mod : mod_id, key, out, (size_t)outlen) : -1;
 }
 
+static int host_cfg_many_for(const char *mod_id, const char *mod, int count,
+                             const char *const *keys, char *const *out, int outlen) {
+    return outlen > 0 ? tgc_cfg_get_many(mod ? mod : mod_id, count, keys, out, (size_t)outlen) : -1;
+}
+
 /* Per-module trampolines: tg_host has no context pointer, so each module's
  * table gets functions that know its index. */
 #define TRAMP(i) \
     static int path_##i(int k, const char *m, char *o, int n) { return host_path_for(g_ids[i], k, m, o, n); } \
-    static int cfg_##i(const char *m, const char *key, char *o, int n) { return host_cfg_for(g_ids[i], m, key, o, n); }
+    static int cfg_##i(const char *m, const char *key, char *o, int n) { return host_cfg_for(g_ids[i], m, key, o, n); } \
+    static int cfg_many_##i(const char *m, int c, const char *const *k, char *const *o, int n) { \
+        return host_cfg_many_for(g_ids[i], m, c, k, o, n); \
+    }
 TRAMP(0) TRAMP(1) TRAMP(2) TRAMP(3) TRAMP(4) TRAMP(5) TRAMP(6) TRAMP(7)
 TRAMP(8) TRAMP(9) TRAMP(10) TRAMP(11) TRAMP(12) TRAMP(13) TRAMP(14) TRAMP(15)
 TRAMP(16) TRAMP(17) TRAMP(18) TRAMP(19) TRAMP(20) TRAMP(21) TRAMP(22) TRAMP(23)
 TRAMP(24) TRAMP(25) TRAMP(26) TRAMP(27) TRAMP(28) TRAMP(29) TRAMP(30) TRAMP(31)
-#define T(i) { path_##i, cfg_##i }
-static const struct { int (*path)(int, const char *, char *, int); int (*cfg)(const char *, const char *, char *, int); }
+#define T(i) { path_##i, cfg_##i, cfg_many_##i }
+static const struct {
+    int (*path)(int, const char *, char *, int);
+    int (*cfg)(const char *, const char *, char *, int);
+    int (*cfg_many)(const char *, int, const char *const *, char *const *, int);
+}
     g_tramp[MAX_MODS] = { T(0), T(1), T(2), T(3), T(4), T(5), T(6), T(7), T(8), T(9), T(10), T(11), T(12), T(13),
                           T(14), T(15), T(16), T(17), T(18), T(19), T(20), T(21), T(22), T(23), T(24), T(25),
                           T(26), T(27), T(28), T(29), T(30), T(31) };
@@ -189,6 +201,8 @@ static void *health_thread(void *arg) {
 
 typedef void (*changed_fn)(int what);
 static changed_fn g_changed[MAX_MODS];
+/* Preserve pre-init revisions so a commit during init is delivered after watcher startup. */
+static long long g_init_conf[MAX_MODS], g_init_data[MAX_MODS];
 
 /* what identifies a file's or directory's state: a rename, a write or a removal changes it */
 static long long stamp_of(const char *path) {
@@ -207,10 +221,8 @@ static void *watch_thread(void *arg) {
     char p[TGC_PATH_MAX];
     for (int i = 0; i < MAX_MODS; i++) {
         if (!g_changed[i]) continue;
-        host_path_for(g_ids[i], TG_PATH_KIND_CONFIG, NULL, p, sizeof p);
-        conf[i] = stamp_of(p);
-        host_path_for(g_ids[i], TG_PATH_KIND_DATA, NULL, p, sizeof p);
-        data[i] = stamp_of(p);
+        conf[i] = g_init_conf[i];
+        data[i] = g_init_data[i];
     }
     for (;;) {
         tgc_sleep_ms(500);
@@ -269,10 +281,18 @@ static void init_module(const char *path, int idx) {
     hh->mod_id = g_ids[idx];
     hh->log = host_log;
     hh->cfg_get = g_tramp[idx].cfg;
+    hh->cfg_get_many = g_tramp[idx].cfg_many;
     g_changed[idx] = (changed_fn)dlsym(h, "tg_mod_changed");
     hh->path = g_tramp[idx].path;
     hh->service_register = svc_register;
     hh->service_get = svc_get;
+    if (g_changed[idx]) {
+        char p[TGC_PATH_MAX];
+        host_path_for(g_ids[idx], TG_PATH_KIND_CONFIG, NULL, p, sizeof p);
+        g_init_conf[idx] = stamp_of(p);
+        host_path_for(g_ids[idx], TG_PATH_KIND_DATA, NULL, p, sizeof p);
+        g_init_data[idx] = stamp_of(p);
+    }
     int rc = init(hh);
     if (rc < 0) { tgc_log('E', "loader", "%s: init failed (%d)", id, rc); g_changed[idx] = NULL; return; }
     g_loaded++;

@@ -23,6 +23,7 @@
 
 #include <stdint.h>
 #include "icons.h"
+#include "tg_palette.h"
 
 #define TG_UI_W 1920
 #define TG_UI_H 1080
@@ -54,6 +55,8 @@ tg_ui *tg_ui_open_popup(const char *app);
 tg_ui *tg_ui_open_popup_at(const char *app, int x, int y, int w, int h);
 /* Give everything back; the stock GUI shows again. */
 void tg_ui_close(tg_ui *ui);
+/* Palette must outlive ui; NULL restores the toolkit's original colors. */
+void tg_ui_set_palette(tg_ui *ui, const tg_palette *palette);
 
 uint32_t *tg_ui_pixels(tg_ui *ui);                /* canvas, TG_UI_W x TG_UI_H */
 int tg_ui_present(tg_ui *ui);                     /* 0 ok */

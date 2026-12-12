@@ -1,8 +1,9 @@
 // The device contract (contract/*.json), typed for TypeScript.
 import device from "../../../contract/device.json" with { type: "json" };
 import firmware from "../../../contract/firmware.json" with { type: "json" };
+import palette from "../../../contract/palette.json" with { type: "json" };
 
-export { device, firmware };
+export { device, firmware, palette };
 
 export type FirmwareStatus = "supported" | "untested" | "unknown";
 

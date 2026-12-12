@@ -18,9 +18,9 @@ export interface MenuEntry {
 }
 
 export interface ConfigField {
-  type: "bool" | "string" | "enum" | "int";
+  type: "bool" | "string" | "enum" | "int" | "color";
   label: string;
-  default: boolean | string | number;
+  default: boolean | string | number;   // color: "#rrggbb"
   options?: string[];     // enum: the values, shown as they are written
   min?: number;           // int
   max?: number;
@@ -206,6 +206,7 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
         if (!text.test(option) || option !== option.trim()) fail(`config ${k}: bad option ${JSON.stringify(option)}`);
       if (!f.options!.includes(String(f.default))) fail(`config ${k}: default not in options`);
     }
+    if (f.type === "color" && !/^#[0-9a-fA-F]{6}$/.test(String(f.default))) fail(`config ${k}: a color's default is #RRGGBB`);
     if (f.type === "int") {
       const min = f.min ?? 0, max = f.max ?? 100;
       if (min >= max) fail(`config ${k}: bad int range`);
@@ -214,8 +215,8 @@ export function validateManifest(m: unknown, where = "mod.json"): Manifest {
     }
     for (const [ref, want] of Object.entries(f.when ?? {})) {
       const r = ref !== k && Object.hasOwn(x.config!, ref) ? x.config![ref] : undefined;
-      // the goggles leave string settings out, so they could not evaluate a condition on one
-      if (!r || r.type === "string") fail(`config ${k}: when needs another bool, enum or int setting of this mod, not ${ref}`);
+      // the goggles leave string and color settings out, so they could not evaluate a condition on one
+      if (!r || r.type === "string" || r.type === "color") fail(`config ${k}: when needs another bool, enum or int setting of this mod, not ${ref}`);
       const fits = (v: ConfigValue) => r!.type === "bool" ? typeof v === "boolean"
         : r!.type === "enum" ? typeof v === "string" && r!.options!.includes(v)
         : typeof v === "number" && v >= (r!.min ?? 0) && v <= (r!.max ?? 100);

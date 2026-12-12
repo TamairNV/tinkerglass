@@ -246,7 +246,7 @@
       "type": "object",
       "required": ["type", "label", "default"],
       "properties": {
-        "type": { "enum": ["bool", "string", "enum", "int"] },
+        "type": { "enum": ["bool", "string", "enum", "int", "color"] },
         "label": { "$ref": "#/$defs/configText" },
         "default": { "type": ["boolean", "string", "number"] },
         "options": {
@@ -283,6 +283,7 @@
       "allOf": [
         { "if": { "properties": { "type": { "const": "bool" } } }, "then": { "properties": { "default": { "type": "boolean" } } } },
         { "if": { "properties": { "type": { "const": "string" } } }, "then": { "properties": { "default": { "type": "string" } } } },
+        { "if": { "properties": { "type": { "const": "color" } } }, "then": { "properties": { "default": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" } } } },
         { "if": { "properties": { "type": { "const": "int" } } }, "then": { "properties": { "default": { "type": "integer" } } } },
         { "if": { "properties": { "type": { "const": "enum" } } }, "then": { "required": ["options"] } }
       ]

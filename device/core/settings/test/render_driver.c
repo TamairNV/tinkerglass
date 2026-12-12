@@ -6,6 +6,8 @@
 /* The console's loop one step per line, so a host test can change files between refreshes:
  * "poll" refreshes, "down" is a key on the rail (and redraws, like main); each step renders. */
 int main(void) {
+    if (load_schema() == 0)
+        for (int i = 0; i < g_nmods; i++) load_values(&g_mods[i]);
     g_sources[0].label = "tinkerglass";
     tgc_join(g_sources[0].path, sizeof g_sources[0].path, TG_PATH_LOG, TG_FILE_LOG);
     g_nsources = 1;

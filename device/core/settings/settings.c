@@ -11,6 +11,7 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
+#include "tg_palette.h"
 #include "tg_request.h"
 #include "tg_status.h"
 #include "tg_ui.h"
@@ -859,11 +860,58 @@ typedef struct {
     line_id anchor[NTABS];
     int reload, ready, action, failed, nafter;   /* ready: the reload and its apps are prepared */
     const char *note;
+    const tg_palette *palette;
+    tg_palette custom_palette;
     char uptime[32], storage[32];
     char launch[TG_REQUEST_PATH];          /* an app's request, published once the popup is gone */
     char after[MAX_AFTER * (TXT + 1)];     /* ids the reload at closing would stop: for the next UI */
     char after_req[TG_REQUEST_PATH];       /* their request to tgd, prepared */
 } console_t;
+
+static uint64_t g_drawn;   /* the last frame's hash; 0: draw the next one (first, or after a key's modal) */
+
+/* The console follows the palette the Themes mod selects (contract/palette.json); without that mod it
+ * keeps its own colors. The role colors are read only for Custom. */
+static int refresh_theme(console_t *c) {
+    field_t *selected = NULL;
+    for (int i = 0; i < g_nmods && !selected; i++)
+        if (!strcmp(g_mods[i].id, TG_PALETTE_MOD)) selected = find_field(&g_mods[i], TG_PALETTE_KEY);
+    if (!selected) return 0;
+
+    char name[TGC_CFG_VALUE];
+    if (tgc_cfg_get(TG_PALETTE_MOD, TG_PALETTE_KEY, name, sizeof name) < 0) {
+        tgc_log('E', "settings", "cannot read the selected palette");
+        return 0;
+    }
+    if (selected->live) {   /* the page shows a change made elsewhere */
+        snprintf(selected->value, sizeof selected->value, "%s", name);
+        snprintf(selected->orig, sizeof selected->orig, "%s", name);
+    }
+    const tg_palette *palette = tg_palette_named(name);
+    if (!strcmp(name, TG_PALETTE_CUSTOM)) {
+        static const char *const roles[TG_PAL_COUNT] = TG_PALETTE_ROLES;
+        char values[TG_PAL_COUNT][TGC_CFG_VALUE];
+        char *out[TG_PAL_COUNT];
+        const char *colors[TG_PAL_COUNT];
+        for (int i = 0; i < TG_PAL_COUNT; i++) out[i] = values[i], colors[i] = values[i];
+        if (tgc_cfg_get_many(TG_PALETTE_MOD, TG_PAL_COUNT, roles, out, sizeof values[0]) < 0) {
+            tgc_log('E', "settings", "cannot read the custom colors");
+            return 0;
+        }
+        tg_palette custom;
+        const char *bad = tg_palette_custom(&custom, colors);
+        if (bad) {
+            tgc_log('E', "settings", "invalid or unavailable custom color %s (expected #RRGGBB)", bad);
+            return 0;
+        }
+        if (c->palette == &c->custom_palette && !memcmp(&custom, &c->custom_palette, sizeof custom)) return 0;
+        c->custom_palette = custom;
+        palette = &c->custom_palette;
+    } else if (palette == c->palette) return 0;
+    c->palette = palette;
+    g_drawn = 0;
+    return 1;
+}
 
 /* A page's menu entries. A toggle or an action starts at once; an app closes the console and starts once the popup
  * is gone (it opens its own). With a reload pending at closing, which stops what this UI started,
@@ -930,7 +978,8 @@ static int refresh_interval(void) {
 }
 
 static int refresh(console_t *c) {
-    int changed = refresh_home();
+    int changed = refresh_theme(c);
+    changed |= refresh_home();
     changed |= refresh_logs();
     for (int i = 0; i < g_napps; i++) {
         app_t *a = &g_apps[i];
@@ -981,7 +1030,6 @@ static void restore_selection(console_t *c, const frame_t *f) {
 }
 
 /* FNV-1a over what a frame shows: its strings by content, since they are rebuilt every render */
-static uint64_t g_drawn;   /* the last frame's hash; 0: draw the next one (first, or after a key's modal) */
 static void hash_bytes(uint64_t *h, const void *p, size_t n) {
     for (size_t i = 0; i < n; i++) *h = (*h ^ ((const unsigned char *)p)[i]) * 0x100000001b3ull;
 }
@@ -1009,6 +1057,7 @@ static uint64_t screen_hash(const tg_ui_screen *s) {
 }
 
 static void render(tg_ui *ui, console_t *c, frame_t *f) {
+    tg_ui_set_palette(ui, c->palette);
     g_strn = 0;
     f->n = f->first_line = f->pinned = 0;
     tg_ui_tab tabs[NTABS];
@@ -1075,7 +1124,10 @@ static int page_field_key(tg_ui *ui, console_t *c, modset_t *m, int i, int key) 
         if (to < 0) return to == -2;
         snprintf(fd->value, sizeof fd->value, "%s", fd->opt[to]);
     } else if (key == TG_UI_LEFT || key == TG_UI_RIGHT || key == TG_UI_OK) change(fd, key == TG_UI_LEFT ? -1 : 1);
-    if (fd->live && save_live(m, fd) < 0) { c->note = "Not saved"; c->failed = 1; }
+    if (fd->live) {
+        if (save_live(m, fd) < 0) { c->note = "Not saved"; c->failed = 1; }
+        else refresh_theme(c);
+    }
     c->follow = i;   /* rows above it may come or go */
     return 0;
 }

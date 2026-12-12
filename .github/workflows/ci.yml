@@ -68,7 +68,7 @@ jobs:
         run: ./tg dev build --no-cache --experimental
       - name: Committed generated contract headers are current
         run: |
-          git diff --exit-code device/sdk/tg_contract.h ':(glob)mods/*/gen/**'
+          git diff --exit-code device/sdk/tg_contract.h device/sdk/tg_palette_contract.h ':(glob)mods/*/gen/**'
           test -z "$(git status --porcelain -- ':(glob)mods/*/gen/**')"
       - name: Check the web app (and its service worker, which has a tsconfig of its own)
         working-directory: host/web

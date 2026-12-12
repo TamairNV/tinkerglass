@@ -150,6 +150,10 @@
               <input id="{id}-{key}" type="range" min={f.min ?? 0} max={f.max ?? 100} step={f.step ?? 1}
                 value={Number(values[key] ?? f.default)} oninput={(e) => edit(key, Number(e.currentTarget.value), false)}
                 onchange={(e) => edit(key, Number(e.currentTarget.value))} /></label>
+          {:else if f.type === "color"}
+            <label class="small">{f.label}
+              <input id="{id}-{key}" type="color" value={String(values[key] ?? f.default)}
+                oninput={(e) => edit(key, e.currentTarget.value, false)} onchange={(e) => edit(key, e.currentTarget.value)} /></label>
           {:else}
             <label class="small">{f.label}
               <input id="{id}-{key}" type={f.secret ? "password" : "text"} value={String(values[key] ?? f.default)} oninput={(e) => edit(key, e.currentTarget.value, false)}

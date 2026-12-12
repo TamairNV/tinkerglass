@@ -165,7 +165,7 @@ export function settingsText(mods: BundleMod[]): string {
     for (const [k, f] of fields) {
       if (f.type === "bool") lines.push(["bool", id, k, f.default ? "1" : "0", f.label].join("\t"));
       else if (f.type === "enum") lines.push(["enum", id, k, String(f.default), f.label, (f.options ?? []).join("|")].join("\t"));
-      else if (f.type === "string") lines.push(["string", id, k, clean(f.default), clean(f.label)].join("\t"));
+      else if (f.type === "string" || f.type === "color") lines.push([f.type, id, k, clean(f.default), clean(f.label)].join("\t"));
       else lines.push(["int", id, k, String(f.default), f.label,
         [f.min ?? 0, f.max ?? 100, f.step ?? 1, ...(f.unit ? [f.unit] : [])].join("|")].join("\t"));
       if (f.live) lines.push(["live", id, k].join("\t"));

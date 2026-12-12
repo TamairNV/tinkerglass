@@ -66,6 +66,11 @@ typedef struct tg_host {
      * get() returns NULL when the service is missing or its version is older. */
     int (*service_register)(const char *name, int version, const void *api);
     const void *(*service_get)(const char *name, int version);
+
+    /* Read several effective values from one config-file revision. Each output
+     * points to an outlen-byte buffer. Returns 0, or -1 if a key is unavailable. */
+    int (*cfg_get_many)(const char *mod, int count, const char *const *keys,
+                        char *const *out, int outlen);
 } tg_host;
 
 /* Every mod exports this. Return 0 on success, negative on failure (logged;

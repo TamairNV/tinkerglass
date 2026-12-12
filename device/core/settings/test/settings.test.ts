@@ -9,11 +9,15 @@ import { linuxC } from "../../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
 import { menuText, settingsText } from "../../../../host/core/src/plan.ts";
 import { validateManifest, type Manifest } from "../../../../host/core/src/mod/manifest.ts";
-import { device } from "../../../../host/core/src/contract.ts";
+import { device, palette as paletteContract } from "../../../../host/core/src/contract.ts";
 import type { BundleMod } from "../../../../host/core/src/bundle.ts";
 import { tmpDir } from "../../../../host/leftovers.ts";
 
 const { after, before, test } = linuxC;
+
+// a named palette's colors as 0xAARRGGBB, by role
+const palette = (name: string) => (paletteContract.palettes as Record<string, string[]>)[name].map(Number);
+const role = (colors: number[], name: string) => colors[paletteContract.roles.indexOf(name)];
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 const TMP = tmpDir("settings-");
@@ -156,6 +160,91 @@ function pixels(ppm: string) {
   const off = b.length - 1920 * 1080 * 3;
   return (x: number, y: number) => [...b.subarray(off + (y * 1920 + x) * 3, off + (y * 1920 + x) * 3 + 3)];
 }
+
+test("the selected theme colors the console; Original and a disabled mod keep its original colors", () => {
+  const theme = validateManifest(JSON.parse(readFileSync(join(REPO, "mods/themes/mod.json"), "utf8")));
+  const rgb = (color: number) => [color >>> 16 & 255, color >>> 8 & 255, color & 255];
+  let classic: Buffer | undefined;
+  for (const [choice, installed] of [
+    ["default", true],
+    ["Tinkerglass", true], ["Ember", true], ["Ocean", true], ["Violet", true], ["Joshua", true], ["Neon", true],
+    ["Original", true], ["Ember", false], ["invalid", true],
+  ] as const) {
+    const r = root(undefined, bundle(...(installed ? [theme] : [background])));
+    if (choice !== "default")
+      writeFileSync(join(r, "data/tinkerglass/config/themes.conf"), `palette=${choice}\n`);
+    const dir = mkdtempSync(join(TMP, "theme-"));
+    run(r, "DOWN", join(dir, "f-%02d.ppm"));
+    const colors = installed && choice !== "invalid" && choice !== "default" && choice !== "Original" ? palette(choice) : undefined;
+    const color = (name: string, original: number) => rgb(colors ? role(colors, name) : original);
+    const frame = join(dir, "f-01.ppm");
+    // Apps has no changing Home storage status as frame dumps fill the test disk.
+    if (choice === "default") classic = readFileSync(lastFrame(dir, "f-"));
+    if (choice === "Original" || choice === "invalid") {
+      assert.ok(classic);
+      assert.ok(readFileSync(lastFrame(dir, "f-")).equals(classic), `${choice}: the original console palette`);
+    }
+    assert.deepEqual(pixels(frame)(1500, 800), color("card", 0xff0b1315), `${choice}, installed=${installed}`);
+    assert.ok(count(frame, 365, 170, 665, 320, color("accent", 0xff5fd4c4)) > 5000,
+      `${choice}: selected rail tile uses the palette`);
+  }
+});
+
+test("changing a theme saves and recolors the open console without a UI reload", () => {
+  const theme = validateManifest(JSON.parse(readFileSync(join(REPO, "mods/themes/mod.json"), "utf8")));
+  const r = root(undefined, bundle(theme));
+  const dir = mkdtempSync(join(TMP, "theme-live-"));
+  run(r, `${RAIL},OK,RIGHT,RIGHT`, join(dir, "f-%02d.ppm"));
+  assert.equal(conf(r, "themes"), "palette=Ember\n");
+  assert.equal(reload(r), false);
+  assert.deepEqual(pixels(lastFrame(dir, "f-"))(1500, 800), [16, 8, 0].map((shift) =>
+    role(palette("Ember"), "card") >>> shift & 255));
+});
+
+test("an open console follows external theme changes and restores Original without a key", async () => {
+  const theme = validateManifest(JSON.parse(readFileSync(join(REPO, "mods/themes/mod.json"), "utf8")));
+  const r = root(undefined, bundle(theme));
+  const path = join(r, "data/tinkerglass/config/themes.conf");
+  writeFileSync(path, "palette=Original\n");
+  const dir = mkdtempSync(join(TMP, "theme-external-"));
+  const p = spawn(join(TMP, "render"), [], {
+    env: { ...process.env, TG_ROOT: r, TG_UI_FONTS: join(REPO, "device/lib/ui/font"), TG_UI_DUMP: join(dir, "f-%02d.ppm") },
+  });
+  const lines = createInterface({ input: p.stdout })[Symbol.asyncIterator]();
+  async function step(cmd: string) {
+    p.stdin.write(`${cmd}\n`);
+    assert.equal((await lines.next()).done, false);
+    return lastFrame(dir, "f-");
+  }
+  try {
+    const classic = readFileSync(await step("down"));
+    writeFileSync(path, "palette=Ocean\n");
+    const ocean = await step("poll");
+    assert.deepEqual(pixels(ocean)(1500, 800), [16, 8, 0].map((shift) =>
+      role(palette("Ocean"), "card") >>> shift & 255));
+    assert.equal(await step("poll"), ocean, "unchanged palette does not redraw");
+    writeFileSync(path, "palette=Custom\ncard=#123456\nline=#010203\n");
+    const custom = await step("poll");
+    assert.deepEqual(pixels(custom)(1500, 800), [0x12, 0x34, 0x56]);
+    assert.equal(await step("poll"), custom, "unchanged custom colors do not redraw");
+    writeFileSync(path, "palette=Custom\ncard=#654321\n");
+    const edited = await step("poll");
+    assert.notEqual(edited, custom, "editing a color without changing Custom redraws");
+    assert.deepEqual(pixels(edited)(1500, 800), [0x65, 0x43, 0x21]);
+    writeFileSync(path, "palette=Original\n");
+    assert.ok(readFileSync(await step("poll")).equals(classic), "Original restores the full classic console frame");
+    writeFileSync(path, "palette=Custom\ncard=#654321\n");
+    await step("poll");
+    writeFileSync(path, "palette=Custom\ncard=#123456789\n");
+    assert.deepEqual(pixels(await step("poll"))(1500, 800), [0x0b, 0x13, 0x15],
+      "an invalid RGB reads as the setting's default, like any typed setting");
+    assert.equal(reload(r), false);
+  } finally {
+    const exited = new Promise((done) => p.once("exit", done));
+    p.stdin.end();
+    if (p.exitCode === null && p.signalCode === null) await exited;
+  }
+});
 
 test("the note goes when its time is up, without a key; page, selection and value stay", () => {
   const r = root();
@@ -962,6 +1051,37 @@ const APP_LOG =
   "2026-12-06T05:30:00.000Z I stream[12] first line\n" +
   "2026-12-06T05:30:01.000Z W stream[12] second line\n" +
   "2026-12-06T05:30:02.000Z E menu[9] third line\n";
+
+test("a palette with light accent ink keeps warning and error tags in their original dark ink", () => {
+  const theme = validateManifest(JSON.parse(readFileSync(join(REPO, "mods/themes/mod.json"), "utf8")));
+  const r = root(undefined, bundle(theme));
+  writeFileSync(join(r, "data/tinkerglass/config/themes.conf"), "palette=Joshua\n");
+  writeFileSync(join(r, "data/tinkerglass/log/tinkerglass.log"), APP_LOG);
+  const dir = mkdtempSync(join(TMP, "theme-logs-"));
+  run(r, LOGS, join(dir, "f-%02d.ppm"));
+  assert.ok(count(lastFrame(dir, "f-"), 700, 300, 1560, 900, [0x06, 0x23, 0x20]) > 50,
+    "semantic badges keep dark, readable text instead of the palette's white accent ink");
+});
+
+test("Custom cannot hide error alerts or detail text behind matching palette colors", () => {
+  const theme = validateManifest(JSON.parse(readFileSync(join(REPO, "mods/themes/mod.json"), "utf8")));
+  const r = root(undefined, bundle(theme));
+  const red = "#ff6b6b";
+  writeFileSync(join(r, "data/tinkerglass/config/themes.conf"),
+    `palette=Custom\n${paletteContract.roles.map((name) => `${name}=${red}`).join("\n")}\n`);
+  writeFileSync(join(r, "data/tinkerglass/log/tinkerglass.log"), "2026-12-06T05:30:02.000Z E menu[9] error detail\n");
+  const homeDir = mkdtempSync(join(TMP, "custom-error-home-"));
+  run(r, "", join(homeDir, "f-%02d.ppm"));
+  const home = lastFrame(homeDir, "f-");
+  assert.ok(count(home, 300, 350, 1600, 1000, [0x0c, 0x14, 0x16]) > 1000, "error row uses a protected dark surface");
+  assert.ok(count(home, 300, 350, 1600, 1000, [0xff, 0x6b, 0x6b]) > 0, "error badge ink stays visible");
+
+  const logsDir = mkdtempSync(join(TMP, "custom-error-detail-"));
+  run(r, `${LOGS},DOWN,OK,OK`, join(logsDir, "f-%02d.ppm"));
+  const detail = lastFrame(logsDir, "f-");
+  assert.ok(count(detail, 350, 180, 1570, 920, [0x0c, 0x14, 0x16]) > 10000, "diagnostic modal uses a protected dark surface");
+  assert.ok(count(detail, 350, 180, 1570, 920, [0xe8, 0xf1, 0xf1]) > 20, "diagnostic body uses protected readable text");
+});
 
 test("Logs: warnings and errors by default, each level in its own colour", () => {
   const r = withMenu();

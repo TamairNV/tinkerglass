@@ -1,6 +1,7 @@
 /* tgc — shared helpers. SPDX-License-Identifier: AGPL-3.0-or-later */
 #include "tgc.h"
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -467,7 +468,7 @@ static int cfg_each(const char *mod, int (*fn)(const tgc_cfg_field *, const char
             s = tab ? tab + 1 : NULL;
         }
         int field = nf >= 5 && (!strcmp(t[0], "bool") || !strcmp(t[0], "int") || !strcmp(t[0], "enum") ||
-                                !strcmp(t[0], "string"));
+                                !strcmp(t[0], "string") || !strcmp(t[0], "color"));
         if (field && (!mod || !strcmp(t[1], mod))) {
             tgc_cfg_field f;
             memset(&f, 0, sizeof f);
@@ -547,6 +548,15 @@ static int cfg_opt(const char *opts, int i, char *out, size_t n) {
     return 1;
 }
 
+static int cfg_rgb(const char *value) {
+    if (!value || strlen(value) != 7 || value[0] != '#') return 0;
+    for (int i = 1; i < 7; i++)
+        if (!((value[i] >= '0' && value[i] <= '9') ||
+              (value[i] >= 'a' && value[i] <= 'f') ||
+              (value[i] >= 'A' && value[i] <= 'F'))) return 0;
+    return 1;
+}
+
 int tgc_cfg_normalize(const tgc_cfg_field *f, const char *v, char *out, size_t n) {
     char tmp[TGC_CFG_VALUE];
     if (!strcmp(f->type, "bool")) {
@@ -569,6 +579,13 @@ int tgc_cfg_normalize(const tgc_cfg_field *f, const char *v, char *out, size_t n
     } else if (!strcmp(f->type, "enum")) {
         for (int i = 0; cfg_opt(f->opts, i, tmp, sizeof tmp); i++)
             if (!strcmp(tmp, v)) { snprintf(out, n, "%s", v); return 0; }
+    } else if (!strcmp(f->type, "color")) {
+        if (cfg_rgb(v)) {
+            size_t k = 0;
+            for (; v[k] && k + 1 < n; k++) out[k] = (char)tolower((unsigned char)v[k]);
+            if (n) out[k] = 0;
+            return 0;
+        }
     } else {
         size_t k = 0;
         for (const char *s = v; *s && k + 1 < n; s++) out[k++] = *s == '\n' || *s == '\r' ? ' ' : *s;
@@ -599,22 +616,35 @@ static int cfg_stored(const char *text, const char *key, char *out, size_t n) {
     return 0;
 }
 
-int tgc_cfg_get(const char *mod, const char *key, char *out, size_t n) {
+int tgc_cfg_get_many(const char *mod, int count, const char *const *keys, char *const *out, size_t n) {
+    enum { MAXK = 32 };
+    if (count < 0 || count > MAXK || (count && (!keys || !out)) || !n) { errno = EINVAL; return -1; }
     char p[TGC_PATH_MAX], text[8192], v[TGC_CFG_VALUE];
     cfg_path(mod, p, sizeof p);
     int read = tgc_read(p, text, sizeof text) >= 0;
-    int have = read && cfg_stored(text, key, v, sizeof v);
-    tgc_cfg_field f;
-    if (tgc_cfg_field_get(mod, key, &f)) {
-        if (read && !have && !strcmp(mod, TG_NETWORK_MOD) && !strcmp(key, "hotspot_5g") && cfg_stored(text, "channel_5g", v, sizeof v) && !strcmp(v, "off")) {
+    for (int i = 0; i < count; i++) {
+        if (!keys[i] || !out[i]) { errno = EINVAL; return -1; }
+        int have = read && cfg_stored(text, keys[i], v, sizeof v);
+        if (read && !have && mod && !strcmp(mod, TG_NETWORK_MOD) && !strcmp(keys[i], "hotspot_5g") &&
+            cfg_stored(text, "channel_5g", v, sizeof v) && !strcmp(v, "off")) {
             strcpy(v, "0");
             have = 1;
         }
-        tgc_cfg_normalize(&f, have ? v : f.def, out, n);
-        return (int)strlen(out);
+        tgc_cfg_field f;
+        if (tgc_cfg_field_get(mod, keys[i], &f)) {
+            tgc_cfg_normalize(&f, have ? v : f.def, out[i], n);
+        } else {
+            if (!have) { errno = ENOENT; return -1; }
+            snprintf(out[i], n, "%s", v);
+        }
     }
-    if (!have) return -1;
-    snprintf(out, n, "%s", v);
+    return 0;
+}
+
+int tgc_cfg_get(const char *mod, const char *key, char *out, size_t n) {
+    char *values[] = { out };
+    const char *keys[] = { key };
+    if (tgc_cfg_get_many(mod, 1, keys, values, n) < 0) return -1;
     return (int)strlen(out);
 }
 
@@ -632,7 +662,11 @@ int tgc_cfg_set(const char *mod, int count, const char *const *keys, const char 
             errno = ENOENT;
             return -1;
         }
-        tgc_cfg_normalize(&f[i], values[i], val[i], sizeof val[i]);
+        if (!values[i]) { errno = EINVAL; return -1; }
+        if (tgc_cfg_normalize(&f[i], values[i], val[i], sizeof val[i]) && !strcmp(f[i].type, "color")) {
+            errno = EINVAL;
+            return -1;
+        }
     }
     char dir[TGC_PATH_MAX], lock[TGC_PATH_MAX], p[TGC_PATH_MAX];
     tgc_path(dir, sizeof dir, TG_PATH_CONFIG);

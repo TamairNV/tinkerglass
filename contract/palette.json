@@ -1,0 +1,14 @@
+{
+  "$comment": "The console palette: roles, named palettes and which setting selects one. C: generated device/sdk/tg_palette_contract.h (written by tg dev build); tg_palette.h reads it. TS imports this file. Colors are straight-alpha 0xAARRGGBB in roles order. The Themes mod only selects a palette (its settings use the role names as keys); Tinkerglass is the colors the UI toolkit draws with when none is selected.",
+  "select": { "mod": "themes", "key": "palette", "none": "Original", "custom": "Custom" },
+  "builtin": "Tinkerglass",
+  "roles": ["bg_top", "bg_bottom", "line", "text", "muted", "accent", "accent_ink", "mark_end", "off", "card", "card_edge", "rail", "rail_row", "tile", "selection", "chip", "deep", "dim_bg", "dim_accent", "dim_text", "faint_text", "log_bg", "log_text", "dirty_text"],
+  "palettes": {
+    "Tinkerglass": ["0xff0c1416", "0xff050a0b", "0x30ffffff", "0xffe8f1f1", "0xffa3b5b7", "0xff5fd4c4", "0xff062320", "0xff5ab4f0", "0xff3a4b4e", "0xff0b1315", "0xff1e3f3d", "0xff091113", "0xff101d20", "0xff122226", "0xff1a2f33", "0xff1c2d30", "0xff123a35", "0xff12262a", "0xff6fb3ad", "0xff657678", "0xff819698", "0xff4f6366", "0xffc9d4d5", "0xff9fc7c2"],
+    "Ember": ["0xff1c1210", "0xff0d0807", "0x30ffffff", "0xffffffff", "0xffc5ada4", "0xffffb078", "0xff301709", "0xffff7059", "0xff57413a", "0xff190f0c", "0xff593a2c", "0xff120b09", "0xff281a15", "0xff302019", "0xff432c22", "0xff39271f", "0xff512b19", "0xff35221a", "0xffce9c7d", "0xff8d7970", "0xffab9083", "0xff70574c", "0xffe4cfc5", "0xffdcb49c"],
+    "Ocean": ["0xff0d1624", "0xff050a13", "0x30ffffff", "0xffffffff", "0xffa6b8d2", "0xff7eb8ff", "0xff0b1c34", "0xff73e0ed", "0xff34465f", "0xff0a1220", "0xff253f65", "0xff080e1a", "0xff101d30", "0xff14253b", "0xff1c3452", "0xff1a2c45", "0xff14365e", "0xff172b43", "0xff85a8d1", "0xff687d98", "0xff829bbb", "0xff465e80", "0xffc9d9ed", "0xff9bbce5"],
+    "Violet": ["0xff171222", "0xff090710", "0x30ffffff", "0xffffffff", "0xffbdb0d0", "0xffc4a0ff", "0xff231334", "0xfff08fda", "0xff4a3b5b", "0xff130e1d", "0xff45305f", "0xff0e0a16", "0xff20172d", "0xff291e39", "0xff3b2a50", "0xff30223f", "0xff3c2458", "0xff2d203d", "0xffb49bcf", "0xff7d6d90", "0xff9a85ae", "0xff615173", "0xffdccfe9", "0xffc5abdf"],
+    "Joshua": ["0xff171020", "0xff0b0711", "0x30ffffff", "0xfff4edff", "0xffc4b1d5", "0xff8a2be2", "0xffffffff", "0xffbd7aff", "0xff4d3a61", "0xff140d1e", "0xff492353", "0xff100a18", "0xff20132d", "0xff281739", "0xff38204e", "0xff2e1b40", "0xff33154f", "0xff2b1a3b", "0xffb388d4", "0xff8b759e", "0xffaa94bc", "0xff5e4678", "0xffe3d2f3", "0xffd0adeb"],
+    "Neon": ["0xff09170f", "0xff040b07", "0x30ffffff", "0xffedfff2", "0xffa9cdb4", "0xff18ff62", "0xff03210c", "0xff9dffb9", "0xff31513b", "0xff08150d", "0xff0c4b21", "0xff061009", "0xff0c2114", "0xff102b1a", "0xff173d24", "0xff14331f", "0xff07451c", "0xff122e1c", "0xff80dba0", "0xff6b9478", "0xff89b399", "0xff365b42", "0xffd0efda", "0xff8ef4ae"]
+  }
+}

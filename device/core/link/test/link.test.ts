@@ -625,6 +625,15 @@ describe("core.link --socket (the host's server over ADB)", { timeout: 60_000 },
     assert.equal(p.exitCode, 1);
     assert.equal(await refused(name), "ECONNREFUSED", "nothing listens any more");
     assert.match(linkLines(r).at(-1)!, /adb: the host's shell closed before it connected$/);
+    // adbd hangs up when the host's adb went away
+    const name2 = `tg-test-${randomBytes(8).toString("hex")}`;
+    const q = spawn(LINK, ["--socket", name2], { env: r.env, stdio: ["pipe", "pipe", "pipe"] });
+    procs.push(q);
+    await readyLine(q, `listening ${name2}`, 5000, "the server");
+    q.kill("SIGHUP");
+    await exited(q);
+    assert.equal(q.exitCode, 1);
+    assert.equal(linkLines(r).filter((l) => /before it connected$/.test(l)).length, 2);
   });
 
   test("nobody connecting in time ends the server; a bad socket name is refused", async () => {

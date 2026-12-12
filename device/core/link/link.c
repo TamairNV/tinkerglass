@@ -1105,6 +1105,7 @@ int main(int argc, char **argv) {
     sa.sa_handler = on_term;                     /* no SA_RESTART: blocking calls return */
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGHUP, &sa, NULL);                /* adbd's, when the host's adb went away */
     sa.sa_handler = on_wake;
     sigaction(SIGUSR1, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);

@@ -416,16 +416,18 @@ static void write_session(const char *mode, pid_t tgd, pid_t ui, int64_t started
     char p[TGC_PATH_MAX], line[256];
     runf(p, sizeof p, TG_FILE_SESSION);
     snprintf(line, sizeof line, TGC_SESSION_FMT "\n", mode, (int)tgd, (int)ui, (long long)started, healthy,
-             strrchr(real, '/') + 1);
+             strrchr(real, '/') + 1, TG_BUILD_VERSION);
     tgc_write_str(p, line);
 }
 
 int tgd_session_healthy(const char *dir) {
-    char p[TGC_PATH_MAX], line[256], suffix[128];
+    char p[TGC_PATH_MAX], line[256], field[128];
     int supervisor, ui;
     runf(p, sizeof p, TG_FILE_SESSION);
-    snprintf(suffix, sizeof suffix, " healthy=1 dir=%s\n", dir);
-    return tgc_session_running() && tgc_read(p, line, sizeof line) > 0 && strstr(line, suffix) &&
+    snprintf(field, sizeof field, " healthy=1 dir=%s", dir);
+    const char *f = tgc_read(p, line, sizeof line) > 0 ? strstr(line, field) : NULL;
+    char after = f ? f[strlen(field)] : 0;   /* the dir ends there: later fields may follow */
+    return tgc_session_running() && f && (after == ' ' || after == '\n') &&
            sscanf(line, "mode=%*s tgd=%d ui=%d", &supervisor, &ui) == 2 && supervisor > 1 && ui > 1 &&
            !is_zombie(supervisor) && !is_zombie(ui);
 }
@@ -475,6 +477,14 @@ static int daemonize(void) {
     int nul = open("/dev/null", O_RDWR);
     if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); if (nul > 2) close(nul); }
     return 0;
+}
+
+/* The new version's tgd is another program than this one: a switch hands the session over to it
+ * (it starts the new version itself) instead of running the new version under this tgd. */
+static int tgd_changes(const char *version_dir) {
+    char next[PATH_MAX], a[65], b[65];
+    snprintf(next, sizeof next, "%s/%s", version_dir, TG_FILE_TGD);
+    return tgc_sha256_file("/proc/self/exe", a, NULL) == 0 && tgc_sha256_file(next, b, NULL) == 0 && strcmp(a, b);
 }
 
 /* LD_PRELOAD and the module count from the resolved current version dir (so an install
@@ -744,7 +754,8 @@ int cmd_session(int boot, int detach) {
         }
         /* switch (a host installed a new version while this session ran): the new version's
          * UI, hub and apps, without the stock UI in between, so no stock UI has to settle
-         * first. tgd itself stays this one until the next start. */
+         * first. When tgd itself changed, this process becomes the new version's tgd (exec, same
+         * pid, init's service or the detached start alike) and that one starts the session. */
         runf(p, sizeof p, TG_FILE_SWITCH_REQ);
         int selecting = -1;
         if (tgc_exists(p)) {
@@ -787,6 +798,14 @@ int cmd_session(int boot, int detach) {
             /* the boot itself went fine; what follows is a host's update */
             if (attempt) boot_ok("ok (updated from a host)");
             attempt = 0;
+            if (tgd_changes(nreal)) {
+                char next[PATH_MAX];
+                snprintf(next, sizeof next, "%s/%s", nreal, TG_FILE_TGD);
+                tgc_log('I', "tgd", "%s: tgd changed: handing the session over to %s's", mode, strrchr(nreal, '/') + 1);
+                /* the session lock and the version pins are close-on-exec: the new tgd takes them anew */
+                execl(next, "tgd", "start", (char *)NULL);
+                tgc_log('E', "tgd", "%s: cannot run the new tgd (%s); switching in place", mode, strerror(errno));
+            }
             mode = "start";
             free(preload);
             close(pin);

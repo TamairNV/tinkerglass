@@ -679,5 +679,20 @@ describe("core.link --stdio (the host's server over ADB)", { timeout: 60_000 }, 
       await l.close();
     });
   }
+
+  test("both data trees (a downgrade or a rollback to 0.3.0): the one of the installed version", async () => {
+    const r = oldRoot("0.3.0");
+    const fresh = join(r.dir, "data/tinkerglass");
+    for (const d of ["state", "config"]) mkdirSync(join(fresh, d), { recursive: true });
+    writeFileSync(join(fresh, "config/background.conf"), "image=sea\n");
+    const { link: l } = stdioLink(r);
+    await l.hello(Role.CLI, "tg test", 4000);
+    const g = new LinkGoggles(l, "adb");
+    assert.deepEqual(await g.getConfig("background"), { image: "sky" }, "0.3.0 installed: its tree");
+    const index = join(r.version, "index");
+    writeFileSync(index, readFileSync(index, "utf8").replace("\nsdk 1\n", "\nsdk 1.1.0\n"));
+    assert.deepEqual(await g.getConfig("background"), { image: "sea" }, "a later version installed: the new tree");
+    await l.close();
+  });
 });
 

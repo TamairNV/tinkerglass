@@ -410,7 +410,7 @@ Two transports, the same frames and the same handler (events included):
   client on stdin and stdout, logs only to the tinkerglass log and exits when stdin closes. It
   needs no session and works with nothing installed, a broken install or an older one (0.1.1 to
   0.3.0 kept their data in `/data/vendor/tinkerglass`: it reads that tree when it is the only
-  one). Requests that need a session (`reload`, `power`, a `set_config` that applies) answer
+  one, or when 0.3.0 or older is installed, as after a downgrade or a rollback). Requests that need a session (`reload`, `power`, a `set_config` that applies) answer
   `CODE_NO_UI` without one.
 
 Versions match exactly. `Welcome.protocol` is the server's protocol, the highest value of the

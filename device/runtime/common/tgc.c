@@ -34,12 +34,20 @@ char *tgc_path(char *out, size_t n, const char *abs) {
     return out;
 }
 
+/* The installed index of 0.3.0 and older says "sdk 1"; later SDKs have three numbers. */
+static int legacy_install(void) {
+    char p[TGC_PATH_MAX], head[512];
+    tgc_join(p, sizeof p, TG_PATH_CURRENT, TG_FILE_INDEX);
+    return tgc_read(p, head, sizeof head) > 0 && strstr(head, "\nsdk 1\n") != NULL;
+}
+
 int tgc_legacy_data(void) {
     char state[TGC_PATH_MAX], old[TGC_PATH_MAX];
     g_legacy_data = 0;
     tgc_path(state, sizeof state, TG_PATH_STATE);
     tgc_join(old, sizeof old, TG_PATH_LEGACY_DATA_ROOT, "state");
-    g_legacy_data = !tgc_is_dir(state) && tgc_is_dir(old);
+    /* both trees after a downgrade or a rollback to 0.3.0: the installed version's */
+    g_legacy_data = tgc_is_dir(old) && (!tgc_is_dir(state) || legacy_install());
     return g_legacy_data;
 }
 

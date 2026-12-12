@@ -44,8 +44,9 @@ export function ndkMissing(): string {
   return "the Android NDK (r25 or newer) is not installed; it is only needed to compile the code that runs on the goggles. " +
     "Install it with Android Studio (SDK Manager → NDK) or sdkmanager 'ndk;27.1.12297006', or download it from " +
     "https://developer.android.com/ndk/downloads and unpack it to " + where + " (or set ANDROID_NDK_HOME). " +
-    "Without it: tg web uses the bundle CI built, and tg dev push, status, config, network, logs and doctor take one " +
-    "with --pr=<n> (needs gh) or a zip with --bundle=<zip> (the commands that read the goggles run its server).";
+    "Without it: tg web and the commands that read the goggles (status, config, network, logs, doctor) use the bundle " +
+    "CI built for this commit (needs gh, and the commit pushed with CI done; downloaded once per commit), and tg dev push " +
+    "and install take one with --pr=<n> or a zip with --bundle=<zip>.";
 }
 
 export function findNdk(): string | null {

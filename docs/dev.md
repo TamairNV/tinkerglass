@@ -5,9 +5,9 @@
 | Tool | Why |
 |---|---|
 | Node ≥ 24 and pnpm | host code, web app, `./tg` (`pnpm install` once) |
-| Android NDK r25+ | only to compile the code that runs on the goggles (`ANDROID_NDK_HOME`, or the newest `~/Android/Sdk/ndk/*`; Windows: `%LOCALAPPDATA%\Android\Sdk\ndk\<version>`, where the zip from developer.android.com can simply be unpacked). Without it, `./tg web` and `./tg dev push --pr=<n>` use the bundle CI built; `./tg status`, `config`, `network`, `logs` and `doctor` run the server of this tree's build on the goggles, so they need it too, or `--pr=<n>` / `--bundle=<zip>` |
+| Android NDK r25+ | only to compile the code that runs on the goggles (`ANDROID_NDK_HOME`, or the newest `~/Android/Sdk/ndk/*`; Windows: `%LOCALAPPDATA%\Android\Sdk\ndk\<version>`, where the zip from developer.android.com can simply be unpacked). Without it, `./tg web`, `./tg dev push --pr=<n>` and the commands that read the goggles (`./tg status`, `config`, `network`, `logs`, `doctor`) use the bundle CI built (for the reads and `tg web`: of this commit, so it must be pushed with CI done; downloaded once per commit into `out/cache/ci`), or `--bundle=<zip>` |
 | adb (platform-tools) | talking to the goggles from the CLI |
-| gh | `./tg dev push --pr=<n>`, `./tg web` without an NDK |
+| gh | `--pr=<n>`; `./tg web` and the reads without an NDK |
 | a C compiler on Linux, or Docker/Podman | the host tests of the C code (`tgd`, hub, link, core modules, bridge): `./tg dev test` runs them natively on Linux with a C compiler, elsewhere in a container (`host/dev/Dockerfile`); without either they are reported as skipped |
 
 `./tg doctor` says what is missing (and checks the goggles when connected). Without the NDK you can still work on the web app: `./tg web`
@@ -68,7 +68,7 @@ old top-level names (`tg build`, `tg push`, …) still work but are no longer li
 | `./tg dev proto-mod --dir=<checkout>` | regenerate nanopb code declared by a standalone mod's `build.protos` |
 | `./tg web --pr=<n>` | serve the site CI built for pull request n on `localhost:2xxxx` (its own origin); PR builds include alpha mods and show them in the install list and mod catalog |
 | `./tg adb [--scan]` | enable ADB over USB (only the firmware's known command; `--scan` also tries unknown ones), then connects (permissive, as every connection) |
-| `./tg status` / `./tg doctor` | what is installed and running / read-only checks of this machine's tools and the goggles. `status`, `config`, `network`, `logs` (not `-f`) and `doctor`'s goggles part read through the control protocol over ADB: this tree's server (built quietly, cached), or `--bundle=<zip>` / `--pr=<n>` |
+| `./tg status` / `./tg doctor` | what is installed and running / read-only checks of this machine's tools and the goggles. `status`, `config`, `network`, `logs` (not `-f`) and `doctor`'s goggles part read through the control protocol over ADB: this tree's server, or `--bundle=<zip>` / `--pr=<n>`. With an NDK it is built and kept in `out/cache/server` with a hash of `device/`, `contract/`, the build version and the NDK, so an unchanged tree builds nothing; without one it is the CI bundle's of this commit |
 | `./tg dev push [mod...] [--experimental] [--pr=<n>] [--verbose]` | install the working tree (or a PR's CI bundle) to RAM (a reboot undoes it), wait for health. For a working-tree build, beta mods are included by default and `--experimental` includes alpha mods. A running session switches to the new version in place (no stock UI, no settle wait) unless tgd itself changed. Progress lines carry the seconds since the command started; `--verbose` lists every built file |
 | `./tg dev push --undo` | end the RAM try now, as a restart would: stock UI back, the version on `/vendor` current again |
 | `./tg install [--mods=a,b] [--boot-start] [--pr=<n>] [--replace-natartos]` | real install on `/vendor`; `--replace-natartos`: the one-time migration from natartos (removes it and its leftovers; the web app always does it) |

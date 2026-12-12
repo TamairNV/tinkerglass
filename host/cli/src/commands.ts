@@ -26,6 +26,7 @@ import { build, discoverMods, findNdk, ndkMissing } from "./build.ts";
 import { DEV, ROOT, register, type Args, type Out } from "./registry.ts";
 import { containerRuntime, nativeComplete, noRuntimeReason } from "./devtest.ts";
 import { ciBundle } from "./ci.ts";
+import { treeServer } from "./treeserver.ts";
 import { screencast } from "./screencast.ts";
 import { serveNetwork, stopServing } from "./serve.ts";
 import { installedNetwork, NETWORK_USAGE, networkChanges, networkJson, networkText } from "./network.ts";
@@ -77,13 +78,14 @@ async function loadBundle(a: Args, out: Out): Promise<Bundle> {
   return readBundle(new Uint8Array(readFileSync(join(ROOT, r.zip))), "local");
 }
 
-/** The goggles through the control protocol over ADB: the server of the bundle `tg install` would
- *  use (this tree's build, quietly, or --bundle=), run from the goggles' temp folder. */
+/** The goggles through the control protocol over ADB: the server of --bundle= (or --pr=), else
+ *  this tree's (treeserver.ts), run from the goggles' temp folder. */
 async function adbGoggles(a: Args, dev: AdbDevice): Promise<LinkGoggles> {
   const file = flagStr(a, "bundle");
-  const zip = file ?? join(ROOT, (await build(ROOT, { experimental: a.flags.has("experimental") })).zip);
-  const bundle = await readBundle(new Uint8Array(readFileSync(zip)), "local");
-  return new LinkGoggles(await connectAdb(dev, serverOf(bundle), Role.CLI, `tg ${bundle.meta.version}`), "adb");
+  const { server, version } = file
+    ? await readBundle(new Uint8Array(readFileSync(file)), "local").then((b) => ({ server: serverOf(b), version: b.meta.version }))
+    : await treeServer(ROOT, (s) => process.stderr.write(`${s}\n`));
+  return new LinkGoggles(await connectAdb(dev, server, Role.CLI, `tg ${version}`), "adb");
 }
 
 /** A command that reads through the control protocol: with --pr=<n>, that pull request's server. */

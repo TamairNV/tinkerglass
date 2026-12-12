@@ -474,8 +474,8 @@ it closes the link, connects ADB, and afterwards opens the link again if the mod
 tinkerglass USB mode; otherwise, and in developer mode, it stays on ADB and reads through its
 server there. `tg` always uses ADB (on Windows, libusb would open every interface of the goggles,
 the control interfaces too): `status`, `config`, `network`, `logs` (not `-f`) and the goggles'
-part of `doctor` go through its server, so they need this tree's build (cached, built quietly
-when needed) or `--bundle`/`--pr`. `tg reboot` and `tg shutdown` still ask the session through
+part of `doctor` go through its server, so they need this tree's server (built with the NDK and kept
+while `device/` and `contract/` are unchanged, else the CI bundle's of this commit) or `--bundle`/`--pr`. `tg reboot` and `tg shutdown` still ask the session through
 `tgd power`.
 Head tracking is not part of the control link: PC Display's poses travel with its video, on the
 video interface, where they are produced and used.

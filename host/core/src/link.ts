@@ -1,7 +1,7 @@
 /// <reference types="w3c-web-usb" />
 // The control link: tinkerglass' control protocol (contract/tinkerglass-control.proto), served on
 // the goggles by core.link: on the two control interfaces of the tinkerglass USB mode, or by the
-// host's own `tinkerglass_link --stdio` over ADB (adblink.ts). One client for any byte pipe;
+// host's own `tinkerglass_link --socket` over ADB (adblink.ts). One client for any byte pipe;
 // `openInterface` gives one over the WebUSB API (navigator.usb in the browser), which also opens
 // the video interface for PC Display.
 //

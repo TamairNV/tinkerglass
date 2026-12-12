@@ -2,6 +2,7 @@
 // running adb server and `adb shell` in another terminal.
 import { execFile, spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FirmwareInfo } from "../../core/src/contract.ts";
@@ -21,22 +22,28 @@ function adb(args: string[], opts: { input?: Uint8Array; binary?: boolean; timeo
   });
 }
 
-/** A control protocol pipe over a child's stdin and stdout, bytes as they are. Fails (with the
- *  end of its stderr) once the child is gone; closing it closes stdin, which ends the server. */
-export function processPipe(p: ChildProcessWithoutNullStreams, what: string): Pipe {
+/** The goggles' server as a control protocol pipe: its socket (connected by the caller) carries the
+ *  frames, `shell` is the process that started it (ADB's shell; in tests the server itself), whose
+ *  stdout said it was ready. Fails once either ends (with the end of the shell's output); closing
+ *  it closes both, which ends the server. */
+export function socketPipe(sock: Socket, shell: ChildProcessWithoutNullStreams, what: string, onClose?: () => void): Pipe {
   const chunks: Uint8Array[] = [];
-  let ended: Error | null = null, wake: (() => void) | null = null, err = "";
-  const end = (why: string) => { ended ??= new Error(why); wake?.(); };
-  p.stdout.on("data", (c: Buffer) => { chunks.push(new Uint8Array(c)); wake?.(); });
-  p.stderr.on("data", (c: Buffer) => { err = (err + c.toString()).slice(-400); });
-  // "close" comes after the last stdout data: what the child said before it ended is read first
-  p.on("close", (code, sig) => end(`${what} ended (${sig ?? `exit ${code}`})${err.trim() ? `: ${err.trim()}` : ""}`));
-  p.on("error", (e) => end(`${what}: ${e.message}`));
-  p.stdin.on("error", () => {});   // EPIPE once the child is gone: recv says why
+  let ended: Error | null = null, wake: (() => void) | null = null, said = "";
+  const end = (why: string) => { ended ??= new Error(`${why}${said.trim() ? `: ${said.trim()}` : ""}`); wake?.(); };
+  sock.on("data", (c: Buffer) => { chunks.push(new Uint8Array(c)); wake?.(); });
+  // "close" comes after the last data: what the server sent before it ended is read first
+  sock.on("close", () => end(`${what} closed the connection`));
+  sock.on("error", (e) => end(`${what}: ${e.message}`));
+  const collect = (c: Buffer) => { said = (said + c.toString()).slice(-400); };
+  shell.stdout.on("data", collect);
+  shell.stderr.on("data", collect);
+  shell.on("close", (code, sig) => { end(`${what} ended (${sig ?? `exit ${code}`})`); sock.destroy(); });
+  shell.on("error", (e) => end(`${what}: ${e.message}`));
+  shell.stdin.on("error", () => {});
   return {
     send: (d) => new Promise<void>((ok, fail) => {
       if (ended) { fail(ended); return; }
-      p.stdin.write(d, (e) => (e ? fail(ended ?? e) : ok()));
+      sock.write(d, (e) => (e ? fail(ended ?? e) : ok()));
     }),
     async recv() {
       while (!chunks.length) {
@@ -47,10 +54,33 @@ export function processPipe(p: ChildProcessWithoutNullStreams, what: string): Pi
       return chunks.shift()!;
     },
     async close() {
-      p.stdin.end();
-      if (p.exitCode === null && p.signalCode === null) setTimeout(() => p.kill(), 1000).unref();
+      sock.destroy();
+      shell.stdin.end();
+      if (shell.exitCode === null && shell.signalCode === null) setTimeout(() => shell.kill(), 1000).unref();
+      onClose?.();
     },
   };
+}
+
+/** Resolves once the process printed `line` on its stdout; fails when it ends first or after
+ *  `timeoutMs` (with what it said). */
+export function readyLine(p: ChildProcessWithoutNullStreams, line: string, timeoutMs: number, what: string): Promise<void> {
+  return new Promise((ok, fail) => {
+    let out = "", err = "";
+    const done = (e?: Error) => {
+      clearTimeout(t);
+      p.stdout.off("data", onOut);
+      p.off("close", onClose);
+      if (e) fail(e); else ok();
+    };
+    const said = () => (err + out).trim().slice(-400);
+    const onOut = (c: Buffer) => { out += c.toString(); if (out.split(/\r?\n/).includes(line)) done(); };
+    const onClose = (code: number | null, sig: string | null) => done(new Error(`${what} ended before it was ready (${sig ?? `exit ${code}`})${said() ? `: ${said()}` : ""}`));
+    const t = setTimeout(() => done(new Error(`${what} was not ready within ${timeoutMs / 1000} s${said() ? `: ${said()}` : ""}`)), timeoutMs);
+    p.stdout.on("data", onOut);
+    p.stderr.on("data", (c: Buffer) => { err = (err + c.toString()).slice(-400); });
+    p.on("close", onClose);
+  });
 }
 
 export function adbAvailable(): boolean {
@@ -107,10 +137,29 @@ export class AdbDevice implements Device {
     }
   }
 
-  /** `adb shell -T`: the shell protocol without a terminal, so stdin and stdout carry bytes as they
-   *  are (no CR/LF translation) and closing stdin reaches the program. */
-  async exec(cmd: string): Promise<Pipe> {
-    return processPipe(spawn(ADB, [...this.sel, "shell", "-T", cmd], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true }), "the goggles' server");
+  /** The server runs in `adb shell -T` (kept open: its stdin ending ends the server); the frames go
+   *  through `adb forward` to its abstract socket, not through adb's stdio, which Windows'
+   *  adb.exe translates as text. */
+  async connectServer(cmd: string, ready: string, socket: string, timeoutMs: number): Promise<Pipe> {
+    const what = "the goggles' server";
+    const shell = spawn(ADB, [...this.sel, "shell", "-T", cmd], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const stop = () => { shell.stdin.end(); setTimeout(() => shell.kill(), 1000).unref(); };
+    try {
+      await readyLine(shell, ready, timeoutMs, what);
+    } catch (e) { stop(); throw e; }
+    const fwd = await adb([...this.sel, "forward", "tcp:0", `localabstract:${socket}`], { timeoutMs });
+    const port = Number(fwd.out.toString().trim());
+    if (fwd.code !== 0 || !Number.isInteger(port) || port <= 0) {
+      stop();
+      throw new Error(`adb forward to ${what}: ${fwd.err.trim() || fwd.out.toString().trim() || `exit ${fwd.code}`}`);
+    }
+    const unforward = () => { void adb([...this.sel, "forward", "--remove", `tcp:${port}`], { timeoutMs: 10_000 }); };
+    const sock = connect({ host: "127.0.0.1", port });
+    sock.setNoDelay(true);
+    try {
+      await new Promise<void>((ok, fail) => { sock.once("connect", ok); sock.once("error", fail); });
+    } catch (e) { sock.destroy(); unforward(); stop(); throw new Error(`${what} through adb forward: ${(e as Error).message}`); }
+    return socketPipe(sock, shell, what, unforward);
   }
 
   async reconnect(): Promise<void> {

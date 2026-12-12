@@ -1,11 +1,11 @@
 // tinkerglass control protocol: the two control interfaces of the tinkerglass USB mode
 // ("tinkerglass control 0", ff/54/01, by convention the web app or `tg`; "tinkerglass control 1",
-// ff/54/02, by convention a PC app such as eyepiece-pc), and `tinkerglass_link --stdio` over ADB.
+// ff/54/02, by convention a PC app such as eyepiece-pc), and `tinkerglass_link --socket` over ADB.
 // The same server (core.link, device/core/link) answers the same messages on each, and any client
 // may use either. docs/architecture.md, "Control link", has the design.
 //
-// Framing: one message per USB bulk transfer, in both directions (on --stdio the frames follow
-// each other on stdin and stdout):
+// Framing: one message per USB bulk transfer, in both directions (on --socket the frames follow
+// each other on the stream):
 //
 //   u8 'T' (0x54) | u8 frame version (1) | u16le flags | u32le length | `length` bytes of protobuf
 //
@@ -18,7 +18,7 @@
 // and talk only when the two are equal. The server answers a Hello of another protocol with its
 // Welcome (so the client learns what the goggles speak), then Event.closing, and serves nothing
 // else; a client that gets a Welcome of another protocol stops there too. Goggles with an older
-// protocol are updated over ADB, where the host runs its own server (`--stdio`).
+// protocol are updated over ADB, where the host runs its own server (`--socket`).
 //
 // Frozen, in every protocol: the frame header, the `hello` and `welcome` members (1) of the
 // envelopes and the Hello and Welcome messages. Everything else may change with a new protocol
@@ -74,7 +74,7 @@ message Hello {
 message Welcome {
   uint32 protocol = 1;              // the server's Protocol
   string version = 2;               // the server's tinkerglass build
-  uint32 interface = 3;             // which control interface this is: 0 or 1 (0 on --stdio)
+  uint32 interface = 3;             // which control interface this is: 0 or 1 (0 on --socket)
 }
 
 message Request {
@@ -148,10 +148,10 @@ message Status {
   TgdStatus tgd_status = 6;         // `tgd status`; the session's mode and health: session.info
 }
 
-// `tgd status`: the values of its JSON line, "" where the JSON has null. Over --stdio the host's
+// `tgd status`: the values of its JSON line, "" where the JSON has null. Over --socket the host's
 // server reads the installed version's state, whatever version that is.
 message TgdStatus {
-  string tgd = 2;                   // tgd's build (over --stdio: the installed version's, "" if none)
+  string tgd = 2;                   // tgd's build (over --socket: the installed version's, "" if none)
   bool installed = 3;
   string version = 4;               // the installed version
   string dir = 5;                   // its directory under the vendor root

@@ -8,11 +8,12 @@ import { ClientMessage, FrameReader, PROTOCOL, Role, ServerMessage, frame, type 
 
 const sha = (d: Uint8Array) => createHash("sha256").update(d).digest("hex");
 
-/** Files in memory; the shell knows the few commands connectAdb runs; exec answers the Hello. */
+/** Files in memory; the shell knows the few commands connectAdb runs; the server answers the Hello. */
 class Goggles implements Device {
   readonly label = "test";
   readonly files = new Map<string, { data: Uint8Array; mode: number }>();
   pushes = 0;
+  started: string[] = [];
   async sh(cmd: string): Promise<ShellResult> {
     let m = /^\[ -x '([^']+)' \] && sha256sum '([^']+)'$/.exec(cmd);
     if (m) {
@@ -29,7 +30,11 @@ class Goggles implements Device {
   }
   async push(path: string, data: Uint8Array, mode = 0o644) { this.pushes++; this.files.set(path, { data, mode }); }
   async pull(): Promise<Uint8Array> { throw new Error("no pull"); }
-  async exec(): Promise<Pipe> {
+  async connectServer(cmd: string, ready: string, socket: string): Promise<Pipe> {
+    this.started.push(cmd);
+    assert.equal(cmd, `'${[...this.files.keys()][0]}' --socket ${socket}`);
+    assert.equal(ready, `listening ${socket}`);
+    assert.match(socket, /^tinkerglass-[0-9a-f]{16}$/);
     const reader = new FrameReader();
     const out: Uint8Array[] = [];
     return {
@@ -58,6 +63,7 @@ test("the server is pushed when missing or damaged, and used as it is when intac
 
   await connect();
   assert.equal(g.pushes, 1, "intact: used as it is");
+  assert.notEqual(g.started[0].split(" ").pop(), g.started[1].split(" ").pop(), "a new socket name each time");
 
   g.files.set(bin, { data: data.slice(0, 400), mode: 0o755 });
   await connect();

@@ -2,12 +2,15 @@
 /*
  * core.link — serves the control protocol of contract/tinkerglass-control.proto
  * (docs/architecture.md, "Control link"): on the two control interfaces of the tinkerglass USB mode
- * ("control 0" and "control 1"), or to one client on stdin and stdout.
+ * ("control 0" and "control 1"), or to one client on an abstract Unix socket.
  *
  *   tinkerglass_link <version dir>     started by tgd with every session (like the hub)
- *   tinkerglass_link --stdio           started by a host over ADB, from its own bundle (in the
+ *   tinkerglass_link --socket <name>   started by a host over ADB, from its own bundle (in the
  *                                      temp folder): the same frames and requests, for whatever
- *                                      version is installed (or none); ends when stdin closes
+ *                                      version is installed (or none), to the one client that
+ *                                      connects to @<name> (adb forward); prints "listening <name>"
+ *                                      once it may; ends with that client, when nobody connects
+ *                                      in time, or when stdin (the host's ADB shell) closes
  *
  * Why its own process: tgd stays small (it is the safety-critical part), tg-usbd only holds
  * the interfaces' ep0 and outlives sessions (restarting it unbinds USB, and it keeps the binary
@@ -27,8 +30,9 @@
  * order. Launch leaves core.menu a launch request (tg_request.h; the path of a menu tap) and
  * waits for the app to report ready (`ready` with its pid in its run dir).
  *
- * --stdio runs in the ADB shell's domain (su), the interfaces in the session's (dji_services): the
- * same code, other permissions. It logs to the tinkerglass log only: stdout carries the frames.
+ * --socket runs in the ADB shell's domain (su), the interfaces in the session's (dji_services): the
+ * same code, other permissions. Not stdin and stdout: Windows' adb.exe translates them as text
+ * (0x1a ends its stdin, LF becomes CRLF); a forwarded socket carries bytes as they are.
  *
  * Host test builds (-DTG_HOST) put every device path under $TG_ROOT (tgc_path).
  */
@@ -42,9 +46,14 @@
 #include <signal.h>
 #include <stdarg.h>
 #include <stdatomic.h>
+#include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
 #include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -78,17 +87,17 @@ typedef tinkerglass_control_v1_ServerMessage server_msg;
 typedef tinkerglass_control_v1_Response response;
 
 static const char *const g_func[NIF] = { TG_USB_FUNCTIONS_CONTROL0, TG_USB_FUNCTIONS_CONTROL1 };
-static char g_version_dir[TGC_PATH_MAX];  /* the session's; "" with --stdio: what `current` names */
-static int g_stdio;
+static char g_version_dir[TGC_PATH_MAX];  /* the session's; "" with --socket: what `current` names */
+static int g_adb;                         /* --socket: a host's server over ADB */
 static volatile sig_atomic_t g_term;
 static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_launch_mu = PTHREAD_MUTEX_INITIALIZER;
 
 typedef struct iface {
     int n;
-    char name[16];                       /* for the log: "control 0", "control 1", "stdio" */
+    char name[16];                       /* for the log: "control 0", "control 1", "adb" */
     int out, in;                         /* ep1 (we read), ep2 (we write; under wmu) */
-    int fifo;                            /* a pipe, not an endpoint (--stdio, host tests): EOF ends */
+    int fifo;                            /* a stream, not an endpoint (--socket, host tests): EOF ends */
     int refused;                         /* its Hello had another protocol: nothing is served */
     pthread_mutex_t wmu;                 /* one writer at a time: answers and events */
     atomic_uint topics;                  /* the subscription: 1 << Topic */
@@ -126,7 +135,7 @@ typedef struct entry {
     char run[TGC_PATH_MAX];              /* the program's real path */
 } entry;
 
-/* The version's directory: the session's, or with --stdio the one `current` names now (an install may
+/* The version's directory: the session's, or with --socket the one `current` names now (an install may
  * change it while a host is connected). 0, or -1 when nothing is installed. */
 static int version_dir(char *out, size_t n) {
     if (g_version_dir[0]) { snprintf(out, n, "%s", g_version_dir); return 0; }
@@ -342,7 +351,7 @@ static void do_status(response *r) {
     tgd_status_fill(&s->tgd_status);     /* the same as `tgd status` (tgd's state.c) */
     s->has_tgd_status = true;
     /* this program is the host's, not the installed version's: tgd's build is the installed one */
-    if (g_stdio) snprintf(s->tgd_status.tgd, sizeof s->tgd_status.tgd, "%s", s->tgd_status.version);
+    if (g_adb) snprintf(s->tgd_status.tgd, sizeof s->tgd_status.tgd, "%s", s->tgd_status.version);
     pthread_mutex_lock(&g_launch_mu);
     static entry e[MAX_ENTRIES];         /* only under g_launch_mu */
     int n = load_entries(e, MAX_ENTRIES);
@@ -445,7 +454,7 @@ static void do_get_schema(const tinkerglass_control_v1_GetSchema *q, response *r
     }
 }
 
-/* The session reloads its UI (run/reload.req); -1 with ESRCH when none runs (--stdio). */
+/* The session reloads its UI (run/reload.req); -1 with ESRCH when none runs (--socket). */
 static int request_reload(void) {
     char p[TGC_PATH_MAX];
     if (!tgc_session_running()) { errno = ESRCH; return -1; }
@@ -653,7 +662,7 @@ static void do_disk_usage(response *r) {
 
 static void handle_request(const tinkerglass_control_v1_Request *q, response *r) {
     r->id = q->id;
-    if (g_stdio) tgc_legacy_data();     /* an install of 0.3.0 or older keeps its data elsewhere */
+    if (g_adb) tgc_legacy_data();     /* an install of 0.3.0 or older keeps its data elsewhere */
     switch (q->which_body) {
     case tinkerglass_control_v1_Request_launch_tag: do_launch(&q->body.launch, r); break;
     case tinkerglass_control_v1_Request_status_tag: do_status(r); break;
@@ -678,8 +687,8 @@ static uint32_t le32(const uint8_t *b) { return b[0] | b[1] << 8 | b[2] << 16 | 
 enum { FRAME_OK = 0, FRAME_BAD = 1, FRAME_IO = -1 };
 
 /* One message: reads until the header's length is complete (a transfer may arrive in pieces).
- * FRAME_BAD: not ours (dropped; the next transfer starts fresh). A pipe has no transfers: there
- * it reads exactly the header, then exactly the payload, so the next message stays in the pipe. */
+ * FRAME_BAD: not ours (dropped; the next transfer starts fresh). A stream has no transfers: there
+ * it reads exactly the header, then exactly the payload, so the next message stays in the stream. */
 static int read_frame(const iface *f, uint8_t *buf, size_t *len) {
     int fd = f->out;
     size_t have = 0, want = f->fifo ? FRAME_HDR : BUF_CAP;
@@ -695,8 +704,8 @@ static int read_frame(const iface *f, uint8_t *buf, size_t *len) {
         if (r < 0 && errno == EINTR && !g_term) continue;
         if (r < 0) return FRAME_IO;
         if (r == 0) {
-            /* a zero-length packet ends a transfer of whole packets; on a host test's fifo it is
-             * the end of the client */
+            /* a zero-length packet ends a transfer of whole packets; on a stream it is the end of
+             * the client */
             if (f->fifo) { errno = 0; return FRAME_IO; }
             continue;
         }
@@ -860,7 +869,8 @@ static void serve(iface *f) {
         size_t len = 0;
         int r = read_frame(f, buf, &len);
         if (r == FRAME_IO) {
-            if (!g_term) lg('I', "%s: %s closed (%s)", f->name, g_stdio ? "stdin" : "endpoint", errno ? strerror(errno) : "end of input");
+            /* a host's client leaving is the normal end, not worth a line */
+            if (!g_term && (!g_adb || errno)) lg('I', "%s: closed (%s)", f->name, errno ? strerror(errno) : "end of input");
             return;
         }
         if (r == FRAME_BAD) {
@@ -890,7 +900,7 @@ static void serve(iface *f) {
             if (f->refused) {
                 if (send_msg(f, &out) < 0) return;
                 refuse(f, h);
-                if (f->fifo && g_stdio) return;  /* --stdio: one client, and it is told */
+                if (g_adb) return;       /* --socket: one client, and it is told */
                 continue;
             }
             break;
@@ -979,37 +989,115 @@ static void wake_and_wait(int started) {
     }
 }
 
-/* One client on stdin and stdout, in this thread; its events from an event thread, as on an
- * interface. stdout is kept for the frames only (anything else printed would break them). */
-static int serve_stdio(void) {
+/* The other builds' server folders in the temp folder (host-<sha16>), not this one's: one copy
+ * per host build would pile up until the next boot. A running server whose files go keeps running;
+ * its host pushes them again next time. */
+static void remove_other_servers(const char *tmp) {
+    char exe[TGC_PATH_MAX], own[TGC_PATH_MAX], p[TGC_PATH_MAX];
+    ssize_t k = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    exe[k > 0 ? k : 0] = 0;
+    char *slash = strrchr(exe, '/');
+    snprintf(own, sizeof own, "%.*s", slash ? (int)(slash - exe) : 0, exe);
+    DIR *d = opendir(tmp);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (strncmp(e->d_name, "host-", 5)) continue;
+        snprintf(p, sizeof p, "%s/%s", tmp, e->d_name);
+        if (!strcmp(p, own)) continue;
+        if (tgc_rm_rf(p) < 0) lg('W', "cannot remove another build's server %s: %s", p, strerror(errno));
+    }
+    closedir(d);
+}
+
+static int g_client = -1;
+
+/* stdin is the host's ADB shell: it ends when the host or its adb goes away. Then so does this
+ * server, connected or not (the client's socket is shut down, which ends serve()). */
+static void *stdin_watch(void *arg) {
+    (void)arg;
+    sigset_t s;
+    sigfillset(&s);
+    pthread_sigmask(SIG_BLOCK, &s, NULL);
+    char b[256];
+    for (;;) {
+        ssize_t r = read(0, b, sizeof b);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+    }
+    g_term = 1;
+    int c = g_client;
+    if (c >= 0) shutdown(c, SHUT_RDWR);
+    return NULL;
+}
+
+/* The name of an abstract socket: what a host may pass, nothing to escape anywhere. */
+static int valid_name(const char *n) {
+    size_t l = strlen(n);
+    if (!l || l > 64) return 0;
+    for (const char *c = n; *c; c++)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '-' || *c == '_' || *c == '.')) return 0;
+    return 1;
+}
+
+/* One client on the abstract socket @name, in this thread; its events from an event thread, as on
+ * an interface. The listening socket closes at the first client: a second one is refused. */
+static int serve_socket(const char *name) {
     char tmp[TGC_PATH_MAX];
     if (tgc_tmp_dir(tmp, sizeof tmp) < 0) lg('W', "temp folder %s: %s", TG_PATH_TMP, strerror(errno));
-    int out = dup(1), null = open("/dev/null", O_WRONLY | O_CLOEXEC);
-    if (out < 0 || null < 0 || dup2(null, 1) < 0) { lg('E', "--stdio: cannot keep stdout for the frames: %s", strerror(errno)); return 1; }
-    close(null);
-    fcntl(out, F_SETFD, FD_CLOEXEC);
+    else remove_other_servers(tmp);
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    size_t l = strlen(name);
+    memcpy(a.sun_path + 1, name, l);              /* sun_path[0] = 0: abstract, nothing on disk */
+    socklen_t al = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + l);
+    int ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (ls < 0 || bind(ls, (struct sockaddr *)&a, al) < 0 || listen(ls, 1) < 0) {
+        lg('E', "adb: cannot listen on @%s: %s", name, strerror(errno));
+        return 1;
+    }
+    pthread_t watch;
+    if (pthread_create(&watch, NULL, stdin_watch, NULL) == 0) pthread_detach(watch);
+    printf("listening %s\n", name);
+    fflush(stdout);
+    struct pollfd pf = { .fd = ls, .events = POLLIN };
+    int64_t end = tgc_mono_ms() + TG_LIMIT_LINK_ACCEPT_MS;
+    int c = -1;
+    while (!g_term && c < 0) {
+        int64_t left = end - tgc_mono_ms();
+        if (left <= 0) break;
+        int r = poll(&pf, 1, left > 200 ? 200 : (int)left);  /* short: g_term from the stdin watch */
+        if (r > 0) c = accept4(ls, NULL, NULL, SOCK_CLOEXEC);
+        else if (r < 0 && errno != EINTR) break;
+    }
+    close(ls);
+    if (c < 0) {
+        lg('W', "adb: %s", g_term ? "the host's shell closed before it connected" : "nobody connected in time");
+        return 1;
+    }
+    g_client = c;
+    if (g_term) shutdown(c, SHUT_RDWR);          /* the watch may have looked before g_client was set */
     iface *f = &g_if[0];
-    *f = (iface){ .n = 0, .out = 0, .in = out, .fifo = 1, .name = "stdio" };
+    *f = (iface){ .n = 0, .out = c, .in = c, .fifo = 1, .name = "adb" };
     pthread_mutex_init(&f->wmu, NULL);
-    lg('I', "serving stdio (protocol %d, build %s)", PROTOCOL, TG_BUILD_VERSION);
     int started = pthread_create(&f->ev_thread, NULL, event_thread, f) == 0 ? 1 << NIF : 0;
     atomic_store(&f->done, 1);
     serve(f);
     g_term = 1;
     wake_and_wait(started);
-    lg('I', "stdio: stopped");
     return 0;
 }
 
 int main(int argc, char **argv) {
-    g_stdio = argc == 2 && !strcmp(argv[1], "--stdio");
-    if (!g_stdio && (argc != 2 || argv[1][0] != '/')) {
-        fprintf(stderr, "usage: tinkerglass_link <version dir>   (tgd starts it with the session)\n"
-                        "       tinkerglass_link --stdio         (a host, over ADB)\n");
+    g_adb = argc == 3 && !strcmp(argv[1], "--socket") && valid_name(argv[2]);
+    if (!g_adb && (argc != 2 || argv[1][0] != '/')) {
+        fprintf(stderr, "usage: tinkerglass_link <version dir>     (tgd starts it with the session)\n"
+                        "       tinkerglass_link --socket <name>   (a host, over ADB: [A-Za-z0-9._-], at most 64)\n");
         return 2;
     }
     umask(022);                                  /* the ADB shell's is 000 */
-    if (!g_stdio) snprintf(g_version_dir, sizeof g_version_dir, "%s", argv[1]);
+    if (!g_adb) snprintf(g_version_dir, sizeof g_version_dir, "%s", argv[1]);
     prctl(PR_SET_PDEATHSIG, SIGTERM);            /* never outlive tgd (or the host's shell) */
 
     struct sigaction sa;
@@ -1021,7 +1109,7 @@ int main(int argc, char **argv) {
     sigaction(SIGUSR1, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
 
-    if (g_stdio) _exit(serve_stdio());
+    if (g_adb) _exit(serve_socket(argv[2]));
 
     char lock[TGC_PATH_MAX];
     tgc_join(lock, sizeof lock, TG_PATH_RUN, TG_FILE_LINK_LOCK);

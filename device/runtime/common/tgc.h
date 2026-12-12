@@ -25,7 +25,7 @@ char *tgc_join(char *out, size_t n, const char *dir, const char *name);
 /* From now on tgc_path maps the data tree (paths.data_root) to the one versions up to 0.3.0 kept
  * (paths.legacy_data_root), if that is the tree in use: it has a state folder, and data_root has
  * none (a commit moves it over) or 0.3.0 or older is installed (a downgrade or a rollback leaves
- * both trees). For the host's server reading an older install (`tinkerglass_link --stdio`); checked
+ * both trees). For the host's server reading an older install (`tinkerglass_link --socket`); checked
  * again at each call. 1 when mapped. */
 int tgc_legacy_data(void);
 

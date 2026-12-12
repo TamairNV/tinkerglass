@@ -17,10 +17,11 @@ export interface Device {
   sh(cmd: string): Promise<ShellResult>;
   push(path: string, data: Uint8Array, mode?: number): Promise<void>;
   pull(path: string): Promise<Uint8Array>;
-  /** Run a command in the root shell with binary stdin and stdout (no terminal, nothing
-   *  translated): the host's control protocol server (adblink.ts). The pipe fails once the
-   *  command ended; closing it closes stdin. */
-  exec?(cmd: string): Promise<Pipe>;
+  /** The host's control protocol server (adblink.ts): run `cmd` in the root shell and keep that
+   *  shell open (its stdin ending ends the server), wait until a line of its stdout is `ready`
+   *  (at most `timeoutMs`), then connect to the abstract Unix socket `socket` on the goggles. The
+   *  pipe fails once the socket or the shell ends; closing it ends both. */
+  connectServer?(cmd: string, ready: string, socket: string, timeoutMs: number): Promise<Pipe>;
   /** Recorded by selinux.ts `connected` (which refuses goggles that stay enforcing); unset while
    *  a reconnect has not finished. */
   firmware?: FirmwareInfo;

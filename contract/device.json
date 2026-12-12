@@ -166,6 +166,7 @@
     "link_payload_max": 16384,
     "link_launch_take_ms": 2000,
     "link_ready_max_ms": 30000,
+    "link_accept_ms": 10000,
     "menu_entries": 32,
     "popup_slide_ms": 220,
     "analog_search_fresh_min": 10

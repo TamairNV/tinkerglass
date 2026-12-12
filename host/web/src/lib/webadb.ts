@@ -4,7 +4,7 @@
 import { Adb, AdbDaemonTransport } from "@yume-chan/adb";
 import AdbWebCredentialStore from "@yume-chan/adb-credential-web";
 import { AdbDaemonWebUsbDevice, AdbDaemonWebUsbDeviceManager, type AdbDaemonWebUsbConnection } from "@yume-chan/adb-daemon-webusb";
-import { ReadableStream, WritableStream } from "@yume-chan/stream-extra";
+import { ReadableStream } from "@yume-chan/stream-extra";
 import { device as contract, type FirmwareInfo } from "#core/contract.ts";
 import { parseRc, sleep, wrapRc, type Device, type ShellResult } from "#core/device.ts";
 import type { Pipe } from "#core/link.ts";
@@ -114,25 +114,53 @@ export class WebAdbDevice implements Device {
     return parseRc(await this.adb.subprocess.noneProtocol.spawnWaitText(wrapRc(cmd)));
   }
 
-  /** The shell protocol (v2) in raw mode: separate stdin, stdout and stderr, no terminal, bytes as
-   *  they are, and stdin can be closed. The goggles' adbd has it (the Developer terminal uses it). */
-  async exec(cmd: string): Promise<Pipe> {
-    const sp = this.adb.subprocess.shellProtocol;
-    if (!sp) throw new Error("the goggles' ADB has no shell protocol (v2)");
-    const p = await sp.spawn(cmd);
-    const out = p.stdout.getReader(), stdin = p.stdin.getWriter();
-    let err = "";
-    // read stderr all along: unread, it would hold up stdout (both arrive on one ADB socket)
-    void p.stderr.pipeTo(new WritableStream<Uint8Array>({ write: (c) => { err = (err + new TextDecoder().decode(c)).slice(-400); } })).catch(() => {});
-    const ended = (why: string) => new Error(`the goggles' server ended (${why})${err.trim() ? `: ${err.trim()}` : ""}`);
+  /** The server in a shell without a terminal (kept open: closing it ends the server); the frames
+   *  on its abstract socket, which ya-webadb opens directly (no forward needed). */
+  async connectServer(cmd: string, ready: string, socket: string, timeoutMs: number): Promise<Pipe> {
+    const what = "the goggles' server";
+    const p = await this.adb.subprocess.noneProtocol.spawn(cmd);
+    const output = p.output.getReader();
+    let said = "", gone: Error | null = null;
+    void p.exited.then(() => { gone = new Error(`${what} ended${said.trim() ? `: ${said.trim().slice(-400)}` : ""}`); }, () => {});
+    try {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error(`${what} was not ready within ${timeoutMs / 1000} s${said.trim() ? `: ${said.trim().slice(-400)}` : ""}`)), timeoutMs); });
+      const lines = (async () => {
+        const dec = new TextDecoder();
+        for (;;) {
+          const r = await output.read();
+          if (r.done) throw new Error(`${what} ended before it was ready${said.trim() ? `: ${said.trim().slice(-400)}` : ""}`);
+          said = (said + dec.decode(r.value, { stream: true })).slice(-2000);
+          if (said.split(/\r?\n/).includes(ready)) return;
+        }
+      })();
+      try { await Promise.race([lines, late]); } finally { clearTimeout(timer); }
+    } catch (e) {
+      await p.kill();
+      throw e;
+    }
+    // keep reading what it says (unread, it would hold up the ADB connection's other sockets)
+    void (async () => { const dec = new TextDecoder(); for (;;) { const r = await output.read().catch(() => ({ done: true as const, value: undefined })); if (r.done) break; said = (said + dec.decode(r.value)).slice(-2000); } })();
+    let sock;
+    try {
+      sock = await this.adb.createSocket(`localabstract:${socket}`);
+    } catch (e) {
+      await p.kill();
+      throw new Error(`${what}: cannot open its socket: ${e instanceof Error ? e.message : e}`);
+    }
+    const reader = sock.readable.getReader(), writer = sock.writable.getWriter();
     return {
-      send: async (d) => { await stdin.write(d); },
+      send: async (d) => { if (gone) throw gone; await writer.write(d); },
       async recv() {
-        const r = await out.read().catch((e: unknown) => { throw ended(e instanceof Error ? e.message : String(e)); });
-        if (r.done) throw ended(`exit ${await p.exited.catch(() => "?")}`);
+        // the server's socket closes when it ends, also when its shell went first (stdin closed)
+        const r = await reader.read().catch((e: unknown) => { throw new Error(`${what}: ${e instanceof Error ? e.message : String(e)}`); });
+        if (r.done) throw gone ?? new Error(`${what} closed the connection`);
         return r.value;
       },
-      async close() { await p.kill(); },
+      async close() {
+        try { await sock.close(); } catch { /* already closed */ }
+        await p.kill();
+      },
     };
   }
 

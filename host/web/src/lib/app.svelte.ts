@@ -4,7 +4,7 @@
 // Two ways to the goggles, one at a time, both speaking the control protocol for everything a
 // user sees and changes: the control link (control 0 of the tinkerglass USB mode, served by
 // core.link while the mods run), or ADB, where the page starts its bundle's own server
-// (`tinkerglass_link --stdio`) and keeps ADB's shell for installs, start and stop, start at
+// (`tinkerglass_link --socket`) and keeps ADB's shell for installs, start and stop, start at
 // power-on, the kill switch and the developer tools. Connect uses the link when the goggles are
 // in the tinkerglass mode and the mods run; a step that needs ADB closes the link, connects ADB
 // and goes back to the link afterwards. Never both at once: ya-webadb takes the whole USB device.

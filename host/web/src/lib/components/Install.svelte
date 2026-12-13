@@ -42,20 +42,6 @@
 </script>
 
 <div class="stack">
-  {#if app.legacy?.running}
-    <div class="note warn">
-      <Icon name="alert" />
-      <strong>The older mod framework natartos is running.</strong>
-      <span>Restart the goggles (it doesn't start by itself), then connect again.</span>
-    </div>
-  {:else if app.legacy?.present}
-    <div class="note plain">
-      <Icon name="info" />
-      <strong>natartos{app.legacy.version ? ` ${app.legacy.version}` : ""} is on the goggles.</strong>
-      <span>Installing tinkerglass replaces it. Trying first leaves it alone.</span>
-    </div>
-  {/if}
-
   {#if !reinstall}
     <div class="note warn" data-testid="experimental-warning">
       <Icon name="alert" />
@@ -121,8 +107,6 @@
       </p>
     {/if}
 
-    <!-- natartos running: nothing can be installed until the goggles restart (see the note above) -->
-    {#if !app.legacy?.running}
     <div class="row actions">
       <button class="primary big" onclick={() => go(false)} disabled={blocked}>
         <Icon name="download" /> {reinstall ? `Install ${selected} mod${selected === 1 ? "" : "s"}` : "Install"}
@@ -130,7 +114,6 @@
       <!-- not when installed (outside previews): a try would hide the installed mods until the next restart -->
       {#if !reinstall || preview}<button class="big ghost" onclick={() => go(true)} disabled={blocked}>Just try it (until restart)</button>{/if}
     </div>
-    {/if}
     <p class="small muted">{selected - hidden} of {mods.length} selected. The display and menu services come with every install.</p>
   </div>
 

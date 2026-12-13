@@ -470,7 +470,6 @@ the tags fetched and fails without them, locally it skips with a note.
 | `power` | reboot, or switch off as the power button does: the session does it, as for `tgd power` (`run/power.req`; it stops the apps, the hub and the link first, so the answer comes before the link closes; `CODE_NO_UI` when no session runs) |
 | `start`, `stop`, `boot`, `rollback`, `uninstall`, `leave_ram`, `usb`, `journal` | `tgd start`, `stop`, `arm`/`disarm`/`safe`, `rollback`, `uninstall [--purge]`, `leave-ram`, `usb on|off|switch`, `journal` (below) |
 | `new_stage`, `commit`, `settle`, `revert`, `switch_version` | the install: a stage in the temp folder, the stage's own `tgd commit`, `tgd settle`/`revert` with the receipt's id, and `run/switch.req` for a running session |
-| `legacy`, `remove_legacy` | natartos found on the goggles, and its removal (the stage's `tgd natartos remove`) |
 | `shell_exec`, `shell_open`/`input`/`resize`/`close` | root shell for developer tools (one-shot commands and an interactive PTY, streaming output in `ShellData` events): used by the web root terminal, remote screen, file pull, `tg dev shell`/`snap`/`key`/`open`, `tg ui`, `tg logs --all` and `tg screencast --serve`/`--stop` |
 
 A client may `Subscribe` to events: `status` (the session's run files or tgd's state changed),
@@ -536,7 +535,7 @@ reads its output:
 
 - the last stdout line becomes `Response.message`; exit 0 is `CODE_OK`, any other `CODE_FAILED`
   (the line says what was done and what not);
-- the long commands (`commit`, `settle`, `revert`, `rollback`, `uninstall`, `natartos remove`)
+- the long commands (`commit`, `settle`, `revert`, `rollback`, `uninstall`)
   write their log lines to stderr too, and the server sends each as an `Event.Progress` with the
   request's id, the step's text and `writing` (whether `/vendor` or the boot trigger is being
   written); the first one names the command (`tgd commit …`);
@@ -558,7 +557,7 @@ running answers `CODE_NO_UI`: the host stops first.
 
 **The install, step by step** (`install()` in host/core, the same for `tg` and the web app):
 
-1. check: the status, natartos, the firmware;
+1. check: the status, the firmware;
 2. prepare: the plan; a session that cannot switch in place is stopped;
 3. upload: `new_stage`, then every file with `write_file` into `<stage>/files/`. The host keeps
    up to 8 chunks of 12 KiB in flight (a window of requests), so the link's round trip does not

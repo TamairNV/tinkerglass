@@ -19,12 +19,11 @@
  *                             whether a changed one needs a UI reload
  *   tgd journal <text>        add a line to the log (host actions)
  *   tgd usb [on|off|switch]   the tinkerglass USB mode
- *   tgd natartos [remove]     natartos, the tool tinkerglass replaces: found? / remove it
  *
  * For people at a bare `adb shell` (recovery: `tgd stop`, `tgd safe on`, `tgd rollback`, `tgd
  * uninstall`) and for the control protocol's server, which runs the same commands: each prints one
  * line on stdout (`status`, `log` and `config` print their text), and the long ones (commit,
- * settle, revert, rollback, uninstall, natartos) their log lines on stderr while they run. Exit
+ * settle, revert, rollback, uninstall) their log lines on stderr while they run. Exit
  * code: 0 done, 1 failed (the line says why), 2 usage, 3 partly done (commit: the new version is
  * current, a later step failed; rollback/revert: swapped, but not cleanly). What a host needs back
  * is in state files: commit's install receipt (state/install_id), `current`, the session file.
@@ -318,7 +317,7 @@ static int cmd_power(const char *what) {
 static void usage(void) {
     fputs("usage: tgd boot|start [--detach]|stop|status|log [-n N]|commit <stage> [--ram]|\n"
           "           finalize|settle <dir> <install-id> arm|disarm|rollback|revert <from> <install-id> <to>|uninstall [--purge]|leave-ram|arm|disarm|safe on|off|usb [on|off]|\n"
-          "           power reboot|off|config get|set <mod> [key=value ...]|journal <text>|natartos [remove]|version\n",
+          "           power reboot|off|config get|set <mod> [key=value ...]|journal <text>|version\n",
           stderr);
 }
 
@@ -363,7 +362,7 @@ int main(int argc, char **argv) {
         return cmd_log(n > 0 ? n : 200);
     }
     /* the long ones say what they do while they do it (the server forwards it as progress) */
-    static const char *const talk[] = { "commit", "settle", "finalize", "rollback", "revert", "uninstall", "leave-ram", "natartos" };
+    static const char *const talk[] = { "commit", "settle", "finalize", "rollback", "revert", "uninstall", "leave-ram" };
     for (size_t i = 0; i < sizeof talk / sizeof talk[0]; i++) if (!strcmp(c, talk[i])) tgc_log_echo(1);
     if (!strcmp(c, "commit")) {
         if (argc < 3) { usage(); return 2; }
@@ -394,7 +393,6 @@ int main(int argc, char **argv) {
         tgc_log('I', "journal", "%s", msg);
         return ok("logged");
     }
-    if (!strcmp(c, "natartos")) return cmd_natartos(argc >= 3 && !strcmp(argv[2], "remove"));
     if (!strcmp(c, "version")) { printf("tgd %s (sdk %s)\n", TG_BUILD_VERSION, TG_SDK_VERSION); return 0; }
     usage();
     return 2;

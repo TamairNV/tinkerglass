@@ -12,7 +12,7 @@ int main(int argc, char **argv) {
     const int w = 1920, h = 1080, cy = h / 2;
     int back = argc > 1 && atoi(argv[1]);
     static const char *L1 = "TINKERGLASS - WAITING FOR THE PC";
-    static const char *L2 = "ON THE PC: TINKERGLASS-PC  OR  TOOLYA WEB > TINKERGLASS STREAM";
+    static const char *L2 = "ON THE PC: EYEPIECE-PC  OR  TINKERGLASS WEB APP";
     const char *L3 = back ? "PRESS BACK TO EXIT" : "";
     uint32_t *px = calloc((size_t)w * h, 4);
     if (!px) return 1;

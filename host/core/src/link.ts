@@ -10,7 +10,7 @@
 import { device as contract } from "./contract.ts";
 import {
   BootMode, ClientMessage, Code, PowerAction, Protocol, ServerMessage, UsbAction,
-  type Committed, type Config, type ConfigSet, type Event, type FileData, type Launch, type Launched, type Legacy,
+  type Committed, type Config, type ConfigSet, type Event, type FileData, type Launch, type Launched,
   type ModSchema, type Mount, type Progress, type Request, type Response, type Role, type Rolled, type Setting, type ShellData, type Status, type Topic,
   type Uninstalled, type UsbState, type Welcome,
 } from "./gen/tinkerglass-control.ts";
@@ -34,7 +34,7 @@ export const WRITE_WINDOW = 8;
  *  answer in time). The changes run tgd; a commit copies the whole bundle and syncs /vendor. */
 export const TIMEOUTS = {
   read: 8_000, write: 10_000, start: 30_000, stop: 40_000, boot: 20_000, commit: 180_000,
-  settle: 60_000, revert: 90_000, uninstall: 120_000, usb: 20_000, legacy: 60_000,
+  settle: 60_000, revert: 90_000, uninstall: 120_000, usb: 20_000,
 } as const;
 
 /** USB interface protocols of the tinkerglass interfaces (class ff, subclass 54). */
@@ -476,16 +476,6 @@ export class ControlLink {
   /** A line in the goggles' log from this host (installs, who did what). */
   async journal(text: string): Promise<void> {
     await this.ok({ $case: "journal", value: { text: text.replace(/[\r\n]/g, " ").slice(0, 299) } }, "journal");
-  }
-
-  /** natartos on the goggles: its /vendor dir, whether it runs, its era's files in /data. */
-  async legacy(): Promise<Legacy> {
-    return reply(await this.ok({ $case: "legacy", value: {} }, "natartos check"), "legacy") ?? { present: false, running: false, version: "", leftovers: false };
-  }
-
-  /** Remove natartos with the stage's tgd (it takes /vendor's lock like an install). */
-  async removeLegacy(stage: string, onProgress?: OnProgress): Promise<string> {
-    return (await this.ok({ $case: "removeLegacy", value: { stage } }, "natartos removal", TIMEOUTS.legacy, onProgress)).message;
   }
 
   /** Run a one-shot shell command (`sh -c`, stdout and stderr merged). Never throws on non-zero exit. */

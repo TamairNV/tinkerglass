@@ -22,7 +22,7 @@
  * tgc_cfg_*), files (read anything readable here; write anywhere but /system and /vendor, whole
  * files only: next to it, then renamed), disk usage, UI reload, reboot or power-off, and every
  * change a host makes: install (a stage in the temp folder, commit, settle, revert), start, stop,
- * boot start, rollback, uninstall, the USB mode, natartos. Changes run `tgd <command>` (tgd stays
+ * boot start, rollback, uninstall, the USB mode, and developer tools. Changes run `tgd <command>` (tgd stays
  * the only writer of /vendor and boot start): the installed version's tgd, the stage's for a
  * commit; its line is the answer's message, its log lines are Progress events while it runs.
  * Events: a subscriber hears when the session's state or a mod's settings changed, and gets the
@@ -1116,24 +1116,6 @@ static void do_journal(const tinkerglass_control_v1_Journal *q) {
     tgc_log('I', "journal", "%s", t);
 }
 
-static void do_legacy(response *r) {
-    tgd_legacy l;
-    tgd_legacy_detect(&l);
-    r->which_body = tinkerglass_control_v1_Response_legacy_tag;
-    r->body.legacy.present = l.present;
-    r->body.legacy.running = l.running;
-    r->body.legacy.leftovers = l.leftovers;
-    snprintf(r->body.legacy.version, sizeof r->body.legacy.version, "%s", l.version);
-}
-
-static void do_remove_legacy(const ctx *c, const tinkerglass_control_v1_RemoveLegacy *q, response *r) {
-    char real[TGC_PATH_MAX], bin[TGC_PATH_MAX + 16];
-    if (stage_path(q->stage, real, sizeof real) < 0) { set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "RemoveLegacy needs a stage from NewStage"); return; }
-    snprintf(bin, sizeof bin, "%s/files/%s", real, TG_FILE_TGD);
-    if (chmod(bin, 0755) < 0) { set_msg(r, tinkerglass_control_v1_Code_CODE_INVALID, "the stage has no %s", TG_FILE_TGD); return; }
-    tgd1(c, r, bin, "natartos", "remove", 1);
-}
-
 static int write_all(int fd, const uint8_t *b, size_t n);
 
 /* ---- root shell (one-shot exec and interactive PTY) ---------------------------------------- */
@@ -1410,8 +1392,6 @@ static void handle_request(iface *f, const tinkerglass_control_v1_Request *q, re
     case tinkerglass_control_v1_Request_switch_version_tag: do_switch(r); break;
     case tinkerglass_control_v1_Request_usb_tag: do_usb(&c, &q->body.usb, r); break;
     case tinkerglass_control_v1_Request_journal_tag: do_journal(&q->body.journal); break;
-    case tinkerglass_control_v1_Request_legacy_tag: do_legacy(r); break;
-    case tinkerglass_control_v1_Request_remove_legacy_tag: do_remove_legacy(&c, &q->body.remove_legacy, r); break;
     case tinkerglass_control_v1_Request_shell_exec_tag: do_shell_exec(&c, &q->body.shell_exec, r); break;
     case tinkerglass_control_v1_Request_shell_open_tag: do_shell_open(f, &q->body.shell_open, r); break;
     case tinkerglass_control_v1_Request_shell_input_tag: do_shell_input(f, &q->body.shell_input, r); break;

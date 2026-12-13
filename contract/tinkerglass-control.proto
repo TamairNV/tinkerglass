@@ -105,15 +105,13 @@ message Request {
     SwitchVersion switch_version = 22;
     Usb usb = 23;
     Journal journal = 24;
-    GetLegacy legacy = 25;
-    RemoveLegacy remove_legacy = 26;
     ShellExec shell_exec = 32;
     ShellOpen shell_open = 33;
     ShellInput shell_input = 34;
     ShellResize shell_resize = 35;
     ShellClose shell_close = 36;
   }
-  reserved 27 to 31;
+  reserved 25 to 31;
 }
 
 enum Code {
@@ -151,10 +149,10 @@ message Response {
     Rolled rolled = 14;
     Uninstalled uninstalled = 15;
     UsbState usb = 16;
-    Legacy legacy = 17;
     ShellExit shell_exit = 18;
     ShellOpened shell_opened = 19;
   }
+  reserved 17;
 }
 
 // Start an app the way a tap in the goggles' menu does (core.menu's launch request: the same
@@ -362,8 +360,8 @@ message Power {
 
 // ---- changes: tgd does them ---------------------------------------------------------------------
 // Every request below that changes the goggles runs `tgd <command>` (tgd stays the only writer of
-// /vendor and of boot start; docs/architecture.md, "Requests"): the installed version's tgd, the
-// staged bundle's for Commit and RemoveLegacy. The answer comes when tgd ended; `message` is its
+// /vendor and of boot start; docs/architecture.md, "Requests"): the installed version's tgd, or
+// the staged bundle's for Commit. The answer comes when tgd ended; `message` is its
 // line. While it runs the server sends Progress events for the request: tgd's log lines, and
 // whether /vendor or the boot trigger is being written (`writing`). Requests that end the session
 // this server belongs to (Stop, SetBoot NEVER, Uninstall, Revert, LeaveRam of a running RAM try)
@@ -477,23 +475,6 @@ message UsbState {
 // A line in the goggles' log, for what a host did ("install v… by web 0.4.0").
 message Journal {
   string text = 1;
-}
-
-// natartos, the modding tool tinkerglass replaces: its files on /vendor, a running copy, its
-// leftovers in /data.
-message GetLegacy {}
-
-message Legacy {
-  bool present = 1;
-  bool running = 2;
-  string version = 3;
-  bool leftovers = 4;
-}
-
-// Remove natartos and its leftovers (the staged bundle's `tgd natartos`, before its commit).
-// Refused while natartos runs.
-message RemoveLegacy {
-  string stage = 1;
 }
 
 // ---- files ------------------------------------------------------------------------------------

@@ -25,7 +25,6 @@
     "shell": "/system/bin/sh",
     "input_dir": "/dev/input",
     "dev_mem": "/dev/mem",
-    "legacy_natartos": "/vendor/natartos",
     "legacy_data_root": "/data/vendor/tinkerglass",
     "analog_dir": "/data/tinkerglass/data/analog",
     "radio_reset": "/sys/class/gpio/gpio0/value",

@@ -154,7 +154,7 @@ test("fresh install: phases, staged in the temp folder, the commit the one write
   const writes = detail.filter((d) => d.writing);
   assert.ok(writes.length > 0 && writes.every((d) => d.step === "commit" || d.step === "finish"), JSON.stringify(detail));
   assert.ok(detail.some((d) => d.step === "commit" && /^tgd commit \/data\/tinkerglass\/tmp\/stage-/.test(d.line) && d.writing), "the commit names itself first");
-  assert.ok(!f.dev.commands.some((c) => /tgd|\/data\/local\/tmp|natartos/.test(c)), `the shell only starts the server:\n${f.dev.commands.join("\n")}`);
+  assert.ok(!f.dev.commands.some((c) => /tgd|\/data\/local\/tmp/.test(c)), `the shell only starts the server:\n${f.dev.commands.join("\n")}`);
   assert.match(tgLog(f), /I journal\[\d+\] install v0\.1\.0-\S+ \(core\.display,core\.link,background\) by host/);
 });
 
@@ -495,46 +495,6 @@ test("RAM try over an installed version does not remount vendor or change boot s
   assert.equal(readFileSync(join(f.root, "mounts/remount.log"), "utf8"), remounts);
   await uninstall(f.g, false, quiet);
   assert.ok(!existsSync(join(f.root, "vendor/tinkerglass")));
-});
-
-test("natartos files: a RAM try leaves them, a real install removes them with the stage's tgd", async () => {
-  const f = await goggles();
-  mkdirSync(join(f.root, "vendor/natartos"), { recursive: true });
-  writeFileSync(join(f.root, "vendor/natartos/manifest.json"), '{"natartos_version": "v0.1.0-test", "x": 1}');
-  assert.deepEqual(await f.g.link.legacy(), { present: true, running: false, version: "v0.1.0-test", leftovers: false });
-  const ram = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts({ target: "ram", replaceNatartos: true }));
-  assert.equal(ram.ok, true, ram.error);
-  assert.ok(existsSync(join(f.root, "vendor/natartos")), "RAM try keeps them");
-  const real = await install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false }, f.opts({ replaceNatartos: true }));
-  assert.equal(real.ok, true, real.error);
-  assert.ok(!existsSync(join(f.root, "vendor/natartos")), "real install removes them");
-  assert.equal((await status(f))?.ram, false);
-  assert.equal((await status(f))?.vendor_ro, true);
-});
-
-test("natartos-era leftovers in /data go with a real install, also without /vendor/natartos", async () => {
-  const f = await goggles();
-  const tmp = join(f.root, "data/local/tmp");
-  mkdirSync(join(tmp, "eyepiece"), { recursive: true });
-  for (const n of ["eyepiece/eyepiece_bridge", "eyepiece.lock", "eyepiece.log", "eyepiece.log.1", "fb_shared", "other.txt"])
-    writeFileSync(join(tmp, n), "x");
-  const ram = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts({ target: "ram", replaceNatartos: true }));
-  assert.equal(ram.ok, true, ram.error);
-  assert.ok(existsSync(join(tmp, "eyepiece")), "RAM try keeps them");
-  const real = await install(f.g, await bundle("0.2.0"), { mods: [], bootStart: false }, f.opts({ replaceNatartos: true }));
-  assert.equal(real.ok, true, real.error);
-  for (const n of ["eyepiece", "eyepiece.lock", "eyepiece.log", "eyepiece.log.1", "fb_shared"])
-    assert.ok(!existsSync(join(tmp, n)), `${n} removed`);
-  assert.ok(existsSync(join(tmp, "other.txt")), "anything else stays");
-});
-
-test("without the natartos migration an install leaves natartos and its leftovers alone", async () => {
-  const f = await goggles();
-  mkdirSync(join(f.root, "vendor/natartos"), { recursive: true });
-  mkdirSync(join(f.root, "data/local/tmp/eyepiece"), { recursive: true });
-  const real = await install(f.g, await bundle("0.1.0"), { mods: [], bootStart: false }, f.opts());
-  assert.equal(real.ok, true, real.error);
-  assert.ok(existsSync(join(f.root, "vendor/natartos")) && existsSync(join(f.root, "data/local/tmp/eyepiece")));
 });
 
 test("the mods count as running at the loader's early report; settle still waits for tgd's check", async () => {

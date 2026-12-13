@@ -29,7 +29,6 @@
 #define TG_PATH_SHELL "/system/bin/sh"
 #define TG_PATH_INPUT_DIR "/dev/input"
 #define TG_PATH_DEV_MEM "/dev/mem"
-#define TG_PATH_LEGACY_NATARTOS "/vendor/natartos"
 #define TG_PATH_LEGACY_DATA_ROOT "/data/vendor/tinkerglass"
 #define TG_PATH_ANALOG_DIR "/data/tinkerglass/data/analog"
 #define TG_PATH_RADIO_RESET "/sys/class/gpio/gpio0/value"

@@ -11,7 +11,7 @@
         "src": ["link.c", "gen/tinkerglass-control.pb.c", "../../runtime/common/tgc.c",
           "../../runtime/tgd/state.c", "../../runtime/tgd/index.c", "../../runtime/tgd/plat.c",
           "../../runtime/tgd/tree.c", "../../runtime/tgd/boot.c", "../../runtime/tgd/usb.c",
-          "../../runtime/tgd/selinux.c", "../../runtime/tgd/legacy.c"],
+          "../../runtime/tgd/selinux.c"],
         "include": ["gen", "../../runtime/tgd"],
         "use": ["nanopb"]
       }

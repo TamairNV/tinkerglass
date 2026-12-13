@@ -66,8 +66,6 @@ tinkerglass.control.v1.Revert.previous max_size:96
 tinkerglass.control.v1.Rolled.current max_size:96
 tinkerglass.control.v1.UsbState.config max_size:92
 tinkerglass.control.v1.Journal.text max_size:300
-tinkerglass.control.v1.Legacy.version max_size:64
-tinkerglass.control.v1.RemoveLegacy.stage max_size:200
 tinkerglass.control.v1.LogLines.text max_size:8192
 tinkerglass.control.v1.Progress.step max_size:300
 tinkerglass.control.v1.ShellExec.command max_size:8192

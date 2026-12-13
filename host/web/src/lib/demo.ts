@@ -77,7 +77,6 @@ export async function demo(name: string) {
     case "connecting": app.screen = "connecting"; app.stage = "waiting"; app.busy = "Connecting"; break;
     case "needclick": app.needClick = true; break;
     case "install": connect(); app.status = null; app.screen = "install"; break;
-    case "natartos": connect(); app.status = null; app.legacy = { present: true, running: false, version: "1.4", leftovers: true }; app.screen = "install"; break;
     case "fwdialog": connect(); app.status = null; app.screen = "install"; app.fwQuestion = { fw: firmwareInfo("01.00.1500"), when: "install", answer: () => {} }; break;
     case "upload": {
       connect(); app.screen = "working"; app.busy = "Installing"; app.op = { kind: "install", title: "Installing tinkerglass" };

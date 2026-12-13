@@ -85,10 +85,6 @@ int cmd_session(int boot, int detach);
 int selinux_permissive(const char *comp, const char *who);
 /* 1 enforcing, 0 permissive, -1 unknown (selinux.c) */
 int selinux_enforcing(void);
-/* legacy.c: natartos, the tool tinkerglass replaces */
-typedef struct tgd_legacy { int present, running, leftovers; char version[64]; } tgd_legacy;
-void tgd_legacy_detect(tgd_legacy *l);
-int cmd_natartos(int remove);
 int cmd_commit(const char *stage, int ram);
 int cmd_finalize(const char *expect, const char *id, int arm);
 /* arm/disarm boot start; -1 with err */

@@ -23,7 +23,6 @@ import { connectAdb, serverOf } from "#core/adblink.ts";
 import { LinkGoggles, dataPath } from "#core/goggles.ts";
 import { OutdatedGoggles, Role, Topic, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
 import { isCore } from "#core/mod/manifest.ts";
-import { detectLegacy, type LegacyInstall } from "#core/legacy.ts";
 import { defaultSelection, downgradeFor, updateFor, type Update } from "#core/plan.ts";
 import { isRunning } from "#core/session.ts";
 import { collectReport } from "#core/report.ts";
@@ -75,7 +74,6 @@ class App {
   configTick = $state(0);
   fw = $state<FirmwareInfo | null>(null);
   status = $state<TgdStatus | null>(null);
-  legacy = $state<LegacyInstall | null>(null);
   bundle = $state<Bundle | null>(null);
   lines = $state<string[]>(keptLog());
   error = $state<string | null>(null);
@@ -545,7 +543,6 @@ class App {
     // independent reads, at once (one ADB connection carries several shells)
     const g = await this.overAdb(dev);
     this.status = await g.status();
-    this.legacy = await detectLegacy(g);
     this.screen = this.status?.installed ? "overview" : "install";
   }
 
@@ -719,7 +716,7 @@ class App {
       try {
         this.log(`installing over ${g.via === "usb" ? "the USB link" : "ADB"}`);
         const res = await install(g, bundle, { mods, bootStart: !!this.status?.armed && !opts.ram }, {
-          ...s, firmware: fw, target: opts.ram ? "ram" : "vendor", replaceNatartos: true,
+          ...s, firmware: fw, target: opts.ram ? "ram" : "vendor",
           reconnected: (n) => { g = n; },
           // the session was stopped (no in-place switch): its stock UI settles from here
           stopped: () => { if (this.progress) this.progress.stoppedAt = Date.now(); },
@@ -755,7 +752,6 @@ class App {
         this.progress = null;
         this.op = null;
         this.finalCheck = false;
-        if (this.legacy?.present) this.legacy = await detectLegacy(g).catch(() => this.legacy);
         if (!this.status) await this.refresh().catch(() => {});
         this.screen = this.status?.installed ? "overview" : "install";
       }
@@ -909,7 +905,7 @@ class App {
     return JSON.stringify({ report: 1, created: new Date().toISOString(), ...base, selinux: "unknown", logs: {} }, null, 2);
   };
 
-  /** ADB for something only a root shell does (developer tools). */
+  /** Run a step on ADB and return to the USB control link afterwards (used by tests). */
   adb = <T>(fn: (dev: WebAdbDevice) => Promise<T>) => this.withAdb(fn);
 
   deviceLog = async (lines = 400) => (this.g ? this.g.log(lines) : "");

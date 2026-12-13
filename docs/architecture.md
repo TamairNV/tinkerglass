@@ -44,8 +44,8 @@ manifests, plans an install and transfers an extracted staging tree with a line-
   run/                                  cleared on every start: health, breadcrumb, session, leases
   run/hub/                              the hub's socket and lock; imu_on (kept until a stop
                                        of the MCU attitude stream is confirmed)
-  uploads/<uuid>/                       one install's upload
-  tmp/                                  temp folder (`paths.tmp`), emptied once per boot (below)
+  tmp/                                  temp folder (`paths.tmp`), emptied once per boot (below);
+                                       tmp/stage-<16hex>/ is one install's upload
 /cache/upgrade_test/                    derived state, re-planted by every boot start:
   upgrade_info                          upgrade_tag:client_saved_cmd_size + its value
   UP_INFO_BLK_UP_TEST_SAVED_CMD         the fixed command line init gets
@@ -54,14 +54,11 @@ manifests, plans an install and transfers an extracted staging tree with a line-
 Every directory above has the mode and SELinux label that `contract/device.json` (`tree`) gives
 its class; `tgd` creates and repairs them at every commit and session start (umask 022), so two
 units end up identical whatever created a folder first (the ADB shell has umask 000, init 077).
-Host code creates the upload area before it has a `tgd` to run. Commit removes its own stage;
-on error the host tries to remove it. Losing the connection can leave an abandoned upload in
-`/data`. An installed `tgd` removes the upload area during uninstall. If a first install never
-published `tgd`, uninstall leaves all stages alone: another host may still be uploading. Once
-the failed uploader has stopped, remove **only** the exact `/data/tinkerglass/uploads/<uuid>`
-directory in that install's progress log or, with `--json`, in the error if cleanup could not be
-confirmed. If allocation itself was not confirmed, verify ownership before removing anything.
-Never sweep the parent or guess from age.
+The host never creates a folder itself: it asks core.link for a stage (`new_stage`), and the
+server makes `tmp/stage-<16hex>` (after the temp folder's per-boot cleanup). The commit runs the
+stage's own `tgd`, which removes the stage; the server removes what is left of it after a
+failed commit. A connection lost during the upload leaves the stage in the temp folder, and
+the next boot's cleanup or the next uninstall removes it.
 A RAM try is a tmpfs that `tgd commit --ram` mounts over
 `/vendor/tinkerglass` itself (creating the empty mount point once); a real install or an uninstall
 unmounts it first.
@@ -102,7 +99,7 @@ started it. Which domain a part runs in depends on who started `tgd`:
 |---|---|---|---|---|
 | boot trigger (the fixed command line) | `sh -c` under DJI's `upgrade_test` | `start_dji_system.sh` → `product_config.sh` → `start_upgrade_test.sh -r` → `upgrade_test load_cmd` → `system()` | `start_dji_system` | — |
 | `tgd boot` / `tgd start` (launcher, supervisor) | `tgd` | init (`tinkerglass_boot` in `boot.rc`, after the trigger's `ctl.loadrc`) / the ADB shell through `runcon` (`tg start`, install, RAM try, the app) | `dji_services` (exec label `dji_services_exec`) | `dji_services` too |
-| `tgd status`, `commit`, `arm`, … | short-lived `tgd` | the ADB shell | — | `su` |
+| `tgd status`, `commit`, `arm`, … | short-lived `tgd` | core.link, for a request (or the ADB shell by hand) | — | the server's domain: `dji_services` in a session, `su` for the host's own server |
 | modded UI | `dji_glasses` (DJI's binary), child of `tgd` | `tgd` (fork, exec with `LD_PRELOAD`) | `dji_services` | `dji_services` |
 | loader, `core.display`, `core.menu`, mod libraries (`background`, `sounds`) | inside that `dji_glasses` | `LD_PRELOAD` (loader first) | same as the UI | same as the UI |
 | apps: `core.settings` (`tinkerglass_settings`), PC Display (`pcdisplay_bridge`) | their own processes, children of `dji_glasses` | `core.menu` (fork/exec, own session, no `LD_PRELOAD`) | `dji_services` | `dji_services` |
@@ -115,8 +112,8 @@ Consequences: everything of ours runs in `dji_services`, the stock UI's own doma
 DJI wrote for its UI is what our code gets (see the label choices above and the known limits in
 [safety.md](safety.md)). SELinux is permissive for all of it (safety.md, I8): `tgd boot` clears
 the kernel's enforce flag after its boot gates through `/dev/mem` (labelled `device`, which
-`dji_domain` may map), and a host switches goggles that booted stock when its ADB connection
-opens (and refuses goggles where that fails). No stock domain logs a denial on the goggles, so this changes nothing for DJI's services;
+`dji_domain` may map), and the host's own server switches goggles that booted stock when it
+starts over ADB (and the host refuses goggles where that fails). No stock domain logs a denial on the goggles, so this changes nothing for DJI's services;
 mods need it (e.g. `ptrace` of the camera service). `core.display` and the other libraries
 never run as processes of their own: the menu patches EW objects and `core.display` changes the
 GUI plane's blending, both of which only the UI process can do.
@@ -238,8 +235,18 @@ modded UI (which is past its settle time), drops what the old version left for i
 (`run/launch.after-*`, whose ids name the old version's entries, and `run/reload.req`), and
 starts the new version's UI at once, with no stock UI in between; the new UI's core.menu drops
 every launch request from before it. Health, finalize and rollback work as for a start. Not switched in place:
-a move between RAM and `/vendor` (the commit stops the session then), and a new `tgd` (the
-running one stays until the next start), so those stop and start as before. A boot session
+a move between RAM and `/vendor` (the commit stops the session then).
+
+A new `tgd` hands over. Before the switch the supervisor compares the sha256 of its own binary
+(`/proc/self/exe`) with the new version's `bin/tgd`. When they differ it stops the UI, the hub
+and the apps as for a switch and execs the new `tgd start`: the same pid, so init's service,
+the session lock and core.link's view of the session stay; its descriptors are close-on-exec,
+so the new `tgd` takes the locks again. The new `tgd` starts the new UI at once (the old one is
+past its settle time). This is what lets an update over the USB link change `tgd` without ADB:
+core.link restarts with the session, the USB functions stay (they belong to `tg-usbd`, not the
+session), and the client reconnects on the same interface, with no re-enumeration.
+`run/session` names the supervisor's build (`version=`): a supervisor without it predates the
+switch request, so a host stops and starts it instead. A boot session
 that is not yet healthy counts as a good boot when it switches. Restarting a running
 session (`tg start`, the app's Restart) uses the reload request the same way.
 
@@ -304,9 +311,11 @@ There is no fallback from a refused `settle` or `revert` to unguarded commands.
 From that version on, installing an older version with a newer host must keep working, so every
 later version keeps three things compatible:
 
-- the upload stage layout (`uploads/<uuid>/` as the host fills it) and the bundle's own `tgd
-  commit` interface (its arguments and its JSON answer): the host stages, the older bundle's own
-  `tgd` commits;
+- the upload stage layout (`tmp/stage-<16hex>/files/...` as the host fills it) and the bundle's
+  own `tgd commit <stage> [--ram]` interface (its arguments, its exit code and the receipt
+  `state/install_id` it writes): core.link stages, the older bundle's own `tgd` commits;
+- the requests core.link answers by running `tgd`: the commands, their arguments and exit codes
+  (below) stay;
 - the bundle format: a newer host reads bundles of every version from that one on (`bundle.json`
   only gains fields, and the schema check accepts the older values);
 - state files (`state/`, `config/`, `run/`, the index): they only gain fields or lines, and none
@@ -459,9 +468,14 @@ the tags fetched and fails without them, locally it skips with a note.
 | `reload` | a fresh UI with the mods (`run/reload.req`) |
 | `launch` | an app, as a tap in the menu starts it (below) |
 | `power` | reboot, or switch off as the power button does: the session does it, as for `tgd power` (`run/power.req`; it stops the apps, the hub and the link first, so the answer comes before the link closes; `CODE_NO_UI` when no session runs) |
+| `start`, `stop`, `boot`, `rollback`, `uninstall`, `leave_ram`, `usb`, `journal` | `tgd start`, `stop`, `arm`/`disarm`/`safe`, `rollback`, `uninstall [--purge]`, `leave-ram`, `usb on|off|switch`, `journal` (below) |
+| `new_stage`, `commit`, `settle`, `revert`, `switch_version` | the install: a stage in the temp folder, the stage's own `tgd commit`, `tgd settle`/`revert` with the receipt's id, and `run/switch.req` for a running session |
+| `legacy`, `remove_legacy` | natartos found on the goggles, and its removal (the stage's `tgd natartos remove`) |
 
-A client may `Subscribe` to events: `status` (the session's run files or tgd's state changed) and
-`config` (a mod's settings changed, from any client or the goggles' menu). An event names what
+A client may `Subscribe` to events: `status` (the session's run files or tgd's state changed),
+`config` (a mod's settings changed, from any client or the goggles' menu) and `log` (the
+tinkerglass log's new lines from the moment of the subscription, whole lines in `LogLines`; `tg
+logs -f` uses it). An event names what
 changed; the client asks for the new state. Each interface has its own event thread, so a client
 that stops reading holds up only its own events. The USB link exists only while a session runs:
 a client takes silence on control 0 as "the mods are not running".
@@ -480,18 +494,86 @@ every two seconds (`DUSS7F ... real_soc:97,bat_on_charge:0,...,temperature:250,.
 parses the tail of that log — there is no `/sys/class/power_supply` and no battery service on this
 build. Both the session's domain and the ADB shell may read the log (measured).
 
-What stays ADB's shell (`tgd <command>` and its JSON): install, update, uninstall, start and stop,
-start at power-on, the kill switch, the support report, the root terminal and the remote screen.
-The web app holds one transport at a time (ya-webadb takes the whole USB device): for such a step
-it closes the link, connects ADB, and afterwards opens the link again if the mods run in the
-tinkerglass USB mode; otherwise, and in developer mode, it stays on ADB and reads through its
-server there. `tg` always uses ADB (on Windows, libusb would open every interface of the goggles,
-the control interfaces too): `status`, `config`, `network`, `logs` (not `-f`) and the goggles'
-part of `doctor` go through its server, so they need this tree's server (built with the NDK and kept
-while `device/` and `contract/` are unchanged, else the CI bundle's of this commit) or `--bundle`/`--pr`. `tg reboot` and `tg shutdown` still ask the session through
-`tgd power`.
+What stays ADB's shell: pushing and starting the host's own server, and the developer tools
+(the root terminal, `tg dev shell`, the remote screen, `tg dev key`). Everything that changes
+state is a request (below). The web app holds one transport at a time (ya-webadb takes the whole
+USB device). It uses the link when the mods run in the tinkerglass USB mode, and ADB with its
+own server otherwise and in developer mode. `tg` always uses ADB (on Windows, libusb would open
+every interface of the goggles, the control interfaces too): every command goes through its
+server, so it needs this tree's server (built with the NDK and kept while `device/` and
+`contract/` are unchanged, else the CI bundle's of this commit) or `--bundle`/`--pr`.
+
+**The fallback rule.** When the link drops and no operation runs, the web app goes to ADB with
+its own server if the goggles have a granted ADB interface (or in developer mode), as after a
+failed connect. Without one it waits for the link: the mods restarting. It moves back to the
+link once the status says the mods run in the tinkerglass USB mode. An operation that runs
+(install, start, stop) reconnects itself: it tries the USB link three times, then ADB.
+`tg` is on ADB to begin with, so the rule does not apply there. Goggles that stay enforcing
+(the host's server could not switch SELinux, below) are refused at once with the reason, and
+nothing retries.
+
 Head tracking is not part of the control link: PC Display's poses travel with its video, on the
 video interface, where they are produced and used.
+
+### Changes: requests that run tgd
+
+`tgd` stays the only writer of `/vendor` and of boot start. core.link does not write them: for a
+change it runs `tgd <command>` and answers with the result. The same commands work from a bare
+ADB shell (`tgd help`), for a person debugging the goggles.
+
+**tgd's command line is plain text.** A command prints one line for people on stdout and exits
+with 0 (done), 1 (failed), 2 (usage) or 3 (partly done: it did something, not all; the line says
+what). `tgd status` prints `name: value` lines. There is no JSON: the hosts get typed data from
+core.link instead (`status` is filled by the same code `tgd status` prints from).
+
+**How results get back to the host.** The server runs `tgd` in a child (its own session, stdin
+from `/dev/null`; for `start` and `usb switch` in the session's domain), and
+reads its output:
+
+- the last stdout line becomes `Response.message`; exit 0 is `CODE_OK`, any other `CODE_FAILED`
+  (the line says what was done and what not);
+- the long commands (`commit`, `settle`, `revert`, `rollback`, `uninstall`, `natartos remove`)
+  write their log lines to stderr too, and the server sends each as an `Event.Progress` with the
+  request's id, the step's text and `writing` (whether `/vendor` or the boot trigger is being
+  written); the first one names the command (`tgd commit …`);
+- what a host needs as data, the server reads from the state files after the command: the
+  receipt `state/install_id` after a commit (`Committed`: target, id, directory, rollback
+  target), `current` before and after a rollback or revert (`Rolled`), the versions left on
+  `/vendor` after an uninstall (`Uninstalled`), the USB mode's files and `sys.usb.config`
+  (`UsbState`).
+
+**Requests that end the link.** A stop, `boot never` or an uninstall with a session running,
+and leaving a running RAM try, end the session and so the USB link. Over USB the server answers
+`CODE_ENDING` first and runs `tgd` after the answer is sent; the host then waits for the link to
+go and reconnects (ADB, or the link once a new session runs). A revert over USB with a session
+running answers `CODE_NO_UI`: the host stops first.
+
+**Every request has a timeout**, and the error names the request: read 8 s, write 10 s, start
+30 s, stop 40 s, boot 20 s, commit 180 s, settle 60 s, revert 90 s, uninstall 120 s, USB 20 s
+(`TIMEOUTS` in [link.ts](../host/core/src/link.ts)).
+
+**The install, step by step** (`install()` in host/core, the same for `tg` and the web app):
+
+1. check: the status, natartos, the firmware;
+2. prepare: the plan; a session that cannot switch in place is stopped;
+3. upload: `new_stage`, then every file with `write_file` into `<stage>/files/`. The host keeps
+   up to 8 chunks of 12 KiB in flight (a window of requests), so the link's round trip does not
+   set the speed. Measured with the real bundle (about 2.6 MB): TBD;
+4. commit: the stage's own `tgd commit <stage> [--ram]` writes `/vendor`. This is the dangerous
+   write: the progress lines say `writing`, and `tg` and the app say so until the step ends;
+5. USB mode: over ADB, a real install puts the goggles into the tinkerglass USB mode
+   (`enterUsbMode`); when the switch cannot be confirmed the install carries on over ADB with a
+   warning;
+6. start: a running session switches in place (`switch_version`; a new `tgd` hands over, above),
+   else `start`;
+7. health: the status until the new directory reports healthy;
+8. finish: `settle` (old versions go, boot start as asked), or `revert` to the previous version
+   when health failed.
+
+**SELinux in the server.** The host's own server switches SELinux to permissive when it starts
+with `--socket` and the goggles are enforcing (through `/dev/mem`, as `tgd boot` does; safety.md,
+I8). If it stays enforcing it prints `enforcing` and exits 3 before it listens, and the host
+refuses the goggles with the reason (`StaysEnforcing`).
 
 ### Mods are all-or-nothing per install
 

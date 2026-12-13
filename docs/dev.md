@@ -213,16 +213,22 @@ real deploy.
 The CLI and the web app share this code (`host/core`, `startSession` and `install`). Every
 session the host starts (`push`, `install`, `start`, `config`, the app) runs `tgd`, the modded UI, its
 mods and the apps in the stock UI's SELinux domain (`dji_services`), the domain they get at boot:
-the shell switches with `runcon`.
+core.link starts `tgd start` in that domain for the `start` request.
+
+Every change is a control request that core.link answers by running `tgd <command>`
+([architecture.md](architecture.md), "Changes: requests that run tgd"). The same commands work by
+hand from `./tg dev shell`, for debugging: `tgd help` lists them, each prints one line and exits
+0 (done), 1 (failed), 2 (usage) or 3 (partly done); `tgd status` prints `name: value` lines.
+`--verbose` on `tg install`, `uninstall` and the other changes shows tgd's log lines as they come.
 
 SELinux is permissive whenever tinkerglass runs ([safety.md](safety.md), I8): a tinkerglass boot
-is, and the host switches goggles that booted stock (BACK bypass, boot start off) once, when its
-ADB connection opens (`tg`'s `connectDevice`, the app's ADB connect and reconnect); only a reboot
-switches back. Everything after that assumes permissive (`runcon`, which `su` may not do under
-enforcing; commits; `/cache` writes; the kernel log; the tree; the server's socket). Where no
-known `selinux_state` address matches, the goggles stay enforcing and the connection is refused
-with why (`stayedEnforcing`: firmware without a known address; update the goggles to the tested
-firmware, or wait for a tinkerglass that knows it). Only
+is, and the host's own server (`tinkerglass_link --socket`) switches goggles that booted stock
+(BACK bypass, boot start off) once, when it starts; only a reboot switches back. Everything after
+that assumes permissive (the session's domain, which `su` may not enter under enforcing;
+commits; `/cache` writes; the kernel log; the tree; the server's socket). Where no known
+`selinux_state` address matches, the goggles stay enforcing, the server exits with `enforcing`
+and the host refuses with why, once (`StaysEnforcing`: firmware without a known address; update
+the goggles to the tested firmware, or wait for a tinkerglass that knows it). Only
 the boot path itself (trigger, init, charger boots, timing) still needs a power-cycle.
 
 ### Driving the UI

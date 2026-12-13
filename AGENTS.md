@@ -24,7 +24,7 @@ Instructions for coding agents (Claude Code, Copilot, others). Human overview: [
 | [device/runtime/usbd](device/runtime/usbd) | `tg-usbd`: holds `ep0` of our USB interfaces (control 0, control 1, video) in the USB mode; init service, outlives sessions (docs/architecture.md, "USB mode") |
 | [device/core](device/core) | `core.display`, `core.menu`, `core.settings`, `core.hub` (the process that owns shared hardware: the head IMU; tests in `hub/test`) |
 | [mods](mods) | one folder per mod: `mod.json`, C, assets, optional `web/Panel.svelte` |
-| [host/core](host/core) | TypeScript shared by web and CLI: DUML, bundle, plan, install, tgd client, control link (USB, or ADB through `adblink.ts`) |
+| [host/core](host/core) | TypeScript shared by web and CLI: DUML, bundle, plan, install, control link (USB, or ADB through `adblink.ts`) |
 | [host/cli](host/cli) | `./tg` |
 | [host/web](host/web) | SvelteKit static site |
 | [docs](docs) | architecture, safety, mods, dev |
@@ -44,7 +44,7 @@ pnpm typecheck               # host TypeScript
 cd host/web && npx svelte-kit sync && npx svelte-check --tsconfig ./tsconfig.json
 (cd host/web && ../../node_modules/.bin/tsc -p src/service-worker/tsconfig.json)  # the service worker
 # with goggles (these change the goggles' state: install, push, start, stop, key, config)
-./tg adb                     # root ADB over USB (DUML); every ADB connection makes SELinux permissive
+./tg adb                     # root ADB over USB (DUML); the host's server makes SELinux permissive
 ./tg status | ./tg doctor (tools + goggles) | ./tg dev snap [--scale=2]
 ./tg logs --all --since=session --grep=<regex>   # one timeline: tinkerglass, bridge (B), kernel (K)
 ./tg ui go "Mods/Button sounds" && ./tg ui set Volume 30   # drive our console by meaning (docs/dev.md)
@@ -81,13 +81,14 @@ cd host/web && npx svelte-kit sync && npx svelte-check --tsconfig ./tsconfig.jso
 | `EP_VERSION` | is the PC Display wire protocol version; the build version is `TG_BUILD_VERSION` |
 | Control protocol (`contract/tinkerglass-control.proto`) | change the schema, then `./tg dev proto`: regenerates nanopb (`device/core/link/gen`) and ts-proto (`host/core/src/gen`, via buf from `node_modules`, no protoc); never edit `gen/`. After a release the schema is frozen: a change needs a new `Protocol` value (`./tg dev proto --check-bump`; docs/architecture.md, "Control link") |
 | `/data/tinkerglass/tmp` | the temp folder, emptied once per boot by the first `tgc_tmp_dir` call: a host starts its server (`tinkerglass_link --socket`) before it writes anything else there |
-| Downgrades | supported from the first protocol-2 release on (0.3.0 and older: that version's own `tg`): keep the upload stage layout and `tgd commit`'s interface compatible, read every bundle schema from then on, and let state files only gain fields (docs/architecture.md, "Downgrades") |
+| Downgrades | supported from the first protocol-2 release on (0.3.0 and older: that version's own `tg`): keep the upload stage layout, `tgd commit`'s arguments, exit codes and receipt, and the commands core.link runs compatible, read every bundle schema from then on, and let state files only gain fields (docs/architecture.md, "Downgrades") |
+| Changing the goggles' state | a control-protocol request that core.link answers by running `tgd <command>` (docs/architecture.md, "Changes: requests that run tgd"); no host code runs `tgd` or shell commands for it. `tgd` prints one line and an exit code (0 done, 1 failed, 2 usage, 3 partly done), never JSON; data comes from the state files core.link reads after it |
 | PC Display bridge protocol | the schema is eyepiece-pc's `contract/eyepiece-rpc.proto`: change it there, copy it to the external PC Display checkout, then run `./tg dev proto-mod --dir=<pcdisplay checkout>` (needs `pip install nanopb==0.4.9.1 grpcio-tools`); never edit `bridge/gen`. Bridge host tests: `bash <pcdisplay checkout>/bridge/tests/run.sh` (Linux, gcc) |
 | Mods in `dji_glasses` | no constructors (init in `tg_mod_init`), no blocking on UI threads, children must not inherit `LD_PRELOAD` |
 | `dji_glasses`' children inherit `LD_PRELOAD` | exported hooks must resolve the real function lazily (see `core.display`) |
 | Stopping the UI may re-enumerate USB | host code goes through `retrying()` / `reconnect()` |
 | Device-side formats | line-based only (`index`, `menu`, `config/*.conf`); `tgd` parses no JSON |
-| SELinux enforcing after a stock boot (BACK bypass, boot start off) | `tg` and the app make it permissive when they connect over ADB, until the next reboot. Where no known `selinux_state` address matches (a newer firmware), they refuse to connect with why (`stayedEnforcing`): nothing of ours is meant to work under enforcing from the ADB shell |
+| SELinux enforcing after a stock boot (BACK bypass, boot start off) | the host's server (`tinkerglass_link --socket`) makes it permissive when it starts, until the next reboot. Where no known `selinux_state` address matches (a newer firmware), it exits with `enforcing` and `tg` and the app refuse with why (`StaysEnforcing`), once, without retrying |
 | ADB shell umask is 000 | never create directories from host code; `tgd` owns the tree (`contract/device.json` `tree`) |
 | `adb reboot` doesn't reboot the goggles | power-cycle them |
 | Joystick axes are mirrored | pushing up sends `KEY_DOWN`; use the contract key names, never raw codes |

@@ -43,8 +43,8 @@ async function claim(d: AdbDaemonWebUsbDevice): Promise<AdbDaemonWebUsbConnectio
     if (e instanceof AdbDaemonWebUsbDevice.DeviceBusyError)
       throw new Error("The goggles' ADB is in use by another program; close it, then Connect again:\n" +
         "- DJI Assistant 2 (on a PC) or DJI Fly (on an Android phone)\n" +
-        "- an adb server: run adb kill-server (Android Studio and scrcpy start one)\n" +
-        "- another tab or window with this app");
+        "- An adb server: run `adb kill-server` (Android Studio and scrcpy start one)\n" +
+        "- Another tab or window with tinkerglass");
     throw e;
   }
 }

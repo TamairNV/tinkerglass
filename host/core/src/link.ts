@@ -611,11 +611,14 @@ async function claim(dev: USBDevice, protocol: number, what: string, released: (
   try {
     await dev.claimInterface(iface.interfaceNumber);
   } catch (e) {
-    // ADB (an adb server) never holds it: Chrome and adb claim per interface
+    // Chrome claims per interface: only a program that claims this very interface is meant.
+    // Control 1 is eyepiece-pc's, the video interface the streamers'; DJI Assistant never
+    // claims ours (it takes the device for its own interfaces).
+    const holder = protocol === USB_PROTOCOL.control1 ? "eyepiece-pc streaming to the goggles"
+      : protocol === USB_PROTOCOL.video ? "PC Display or Screen Cast streaming (this page or eyepiece-pc)"
+      : "another tab or window with this app, or a tinkerglass command in a terminal";
     throw new InterfaceBusy(`The goggles' ${what} is in use by another program; stop it, then try again:\n` +
-      "- DJI Assistant 2 (on a PC) or DJI Fly (on an Android phone): close it\n" +
-      "- eyepiece-pc streaming to the goggles\n" +
-      "- another tab or window with this app\n" +
+      `- ${holder}\n` +
       "- none of these: replug the goggles");
   }
   const packetSize = epOut.packetSize || 512;

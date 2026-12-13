@@ -517,11 +517,12 @@ itself in both the web app and `tg`: it tries USB control 0 three times, then fa
 Goggles that stay enforcing (the host's server could not switch SELinux, below) are refused at
 once with the reason, and nothing retries.
 
-**Two tabs.** Only one of them can have the control link. A second tab's claim names the
-program holding it (another tab counts as one); the tab then stays on ADB and does not retry the
-link, so the two never flip between the transports. Reconnect, after the other tab or program
-lets go, is the way back to the link. The same holds for DJI Assistant, eyepiece-pc, an `adb`
-server or another browser: a busy control interface is never retried every two seconds.
+**Two tabs.** Only one of them can have the control link (control 0). A second tab's claim names
+the likely holder — another tab or window of the app, or a `tg` command in a terminal; the tab
+then stays on ADB and does not retry the link, so the two never flip between the transports.
+Reconnect, after it lets go, is the way back. Any program that holds control 0 gets the same
+treatment: a busy control interface is never retried every two seconds. Control 1 belongs to
+eyepiece-pc and the video interface to the streamers; DJI Assistant claims neither.
 
 Head tracking is not part of the control link: PC Display's poses travel with its video, on the
 video interface, where they are produced and used.

@@ -15,7 +15,8 @@ export interface Device {
   readonly label: string;
   /** Run a command in the root shell. Never throws for a non-zero exit. */
   sh(cmd: string): Promise<ShellResult>;
-  push(path: string, data: Uint8Array, mode?: number): Promise<void>;
+  /** Write the file's bytes; the transport sets no mode (`pushFile` does). */
+  push(path: string, data: Uint8Array): Promise<void>;
   pull(path: string): Promise<Uint8Array>;
   /** The host's control protocol server (adblink.ts): run `cmd` in the root shell and keep that
    *  shell open (its stdin ending ends the server), wait until a line of its stdout is `ready`
@@ -50,6 +51,13 @@ export async function shOk(dev: Device, cmd: string): Promise<string> {
 }
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Write a file and give it `mode`. This firmware's adbd applies fs_config() to /data paths, which
+ *  forces 0644 and ignores the ADB sync SEND mode, so the shell chmods after the write. */
+export async function pushFile(dev: Device, path: string, data: Uint8Array, mode = 0o644): Promise<void> {
+  await dev.push(path, data);
+  await shOk(dev, `chmod ${mode.toString(8)} ${shq(path)}`);
+}
 
 /** Retry an operation across USB drops, reconnecting in between. */
 export async function retrying<T>(dev: Device, fn: () => Promise<T>, tries = 6, log?: (s: string) => void): Promise<T> {

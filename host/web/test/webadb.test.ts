@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { AdbDaemonTransport } from "@yume-chan/adb";
 import { AdbDaemonWebUsbDeviceManager } from "@yume-chan/adb-daemon-webusb";
 import { HANDSHAKE_MS, WebAdbDevice } from "../src/lib/webadb.ts";
+import { pushFile } from "#core/device.ts";
 
 test("an in-place WebADB reconnect cannot swap the goggles behind revealed settings", async (t) => {
   const opened: string[] = [];
@@ -72,4 +73,30 @@ test("an ADB handshake that gets no answer is tried once more on a reset connect
   await unanswered(2);
   await assert.rejects(second, /did not answer/);
   assert.equal(calls.at(-1), "close");
+});
+
+test("pushFile gives the pushed file its mode: this firmware's adbd forces 0644 on /data paths", async (t) => {
+  const raw = { vendorId: 1, serialNumber: "goggles-a", async close() {} };
+  const connection = { inEndpoint: { endpointNumber: 1 }, outEndpoint: { endpointNumber: 2 } };
+  const device = { serial: "goggles-a", raw, async connect() { return connection; } };
+  const saved = Object.getOwnPropertyDescriptor(AdbDaemonWebUsbDeviceManager, "BROWSER")!;
+  Object.defineProperty(AdbDaemonWebUsbDeviceManager, "BROWSER", { value: { async getDevices() { return [device]; } } });
+  t.after(() => Object.defineProperty(AdbDaemonWebUsbDeviceManager, "BROWSER", saved));
+  t.mock.method(AdbDaemonTransport, "authenticate", async () => ({ serial: "goggles-a", clientFeatures: [], async close() {} }));
+  const cmds: string[] = [];
+  t.mock.method(WebAdbDevice.prototype, "sh", async (cmd: string) => {
+    cmds.push(cmd);
+    return { code: 0, out: cmd.startsWith("getenforce") ? "Permissive" : "" };
+  });
+
+  const dev = await WebAdbDevice.connect(false);
+  const writes: { filename: string }[] = [];
+  dev.adb.sync = async () => ({
+    write: async (o: { filename: string }) => { writes.push(o); },
+    dispose: async () => {},
+  }) as never;
+  await pushFile(dev, "/data/tinkerglass/tmp/x", new Uint8Array([1]), 0o755);
+
+  assert.deepEqual(writes.map((w) => w.filename), ["/data/tinkerglass/tmp/x"]);
+  assert.deepEqual(cmds.filter((c) => c.startsWith("chmod")), ["chmod 755 '/data/tinkerglass/tmp/x'"]);
 });

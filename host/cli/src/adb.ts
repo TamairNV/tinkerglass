@@ -6,7 +6,7 @@ import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FirmwareInfo } from "../../core/src/contract.ts";
-import { parseRc, shq, sleep, wrapRc, type Device, type ShellResult } from "../../core/src/device.ts";
+import { parseRc, sleep, wrapRc, type Device, type ShellResult } from "../../core/src/device.ts";
 import type { Pipe } from "../../core/src/link.ts";
 import { connected } from "../../core/src/selinux.ts";
 
@@ -112,14 +112,13 @@ export class AdbDevice implements Device {
     return parseRc(r.out.toString("utf8"));
   }
 
-  async push(path: string, data: Uint8Array, mode = 0o644): Promise<void> {
+  async push(path: string, data: Uint8Array): Promise<void> {
     const dir = mkdtempSync(join(tmpdir(), "tg-push-"));
     try {
       const f = join(dir, "f");
       writeFileSync(f, data);
       const r = await adb([...this.sel, "push", f, path]);
       if (r.code !== 0) throw new Error(`adb push ${path}: ${r.err.trim() || r.out.toString().trim()}`);
-      await this.sh(`chmod ${mode.toString(8)} ${shq(path)}`);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

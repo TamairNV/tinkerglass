@@ -2,7 +2,7 @@
 // root, and the host's server (core.link --socket, the host build) runs from where the host pushed
 // it, so the real install flow runs as over ADB: the server runs the host tgd for every change.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { dirname } from "node:path";
 import type { Device, ShellResult } from "../src/device.ts";
@@ -31,11 +31,10 @@ export class FakeGoggles implements Device {
     return { out: (r.stdout ?? "") + (r.stderr ?? ""), code: r.status ?? -1 };
   }
 
-  async push(path: string, data: Uint8Array, mode = 0o644): Promise<void> {
+  async push(path: string, data: Uint8Array): Promise<void> {
     const p = this.root + path;
     mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, data);
-    chmodSync(p, mode);
   }
 
   async pull(path: string): Promise<Uint8Array> {

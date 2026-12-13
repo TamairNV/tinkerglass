@@ -26,9 +26,15 @@ class Goggles implements Device {
       this.files.delete(m[1]);
       return { out: "", code: 0 };
     }
+    m = /^chmod ([0-7]+) '([^']+)'$/.exec(cmd);
+    if (m) {
+      const f = this.files.get(m[2]);
+      if (f) f.mode = Number.parseInt(m[1], 8);
+      return { out: "", code: 0 };
+    }
     throw new Error(`unexpected command: ${cmd}`);
   }
-  async push(path: string, data: Uint8Array, mode = 0o644) { this.pushes++; this.files.set(path, { data, mode }); }
+  async push(path: string, data: Uint8Array) { this.pushes++; this.files.set(path, { data, mode: 0o644 }); }
   async pull(): Promise<Uint8Array> { throw new Error("no pull"); }
   async connectServer(cmd: string, ready: string, socket: string): Promise<Pipe> {
     this.started.push(cmd);

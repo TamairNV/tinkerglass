@@ -6,7 +6,7 @@
 // serves, and refuses with `enforcing` (exit 3) when that does not take.
 import type { Bundle } from "./bundle.ts";
 import { device } from "./contract.ts";
-import { shOk, shq, type Device } from "./device.ts";
+import { pushFile, shOk, shq, type Device } from "./device.ts";
 import { ControlLink, type Role } from "./link.ts";
 import { StaysEnforcing } from "./selinux.ts";
 
@@ -38,7 +38,7 @@ export async function connectAdb(dev: Device, server: Server, role: Role, client
   const have = (await dev.sh(`[ -x ${shq(bin)} ] && sha256sum ${shq(bin)}`)).out.trim().split(/\s+/)[0];
   if (have !== server.sha256) {
     const part = `${bin}.${hex(4)}`;
-    await dev.push(part, server.data, 0o755);
+    await pushFile(dev, part, server.data, 0o755);
     await shOk(dev, `mv -f ${shq(part)} ${shq(bin)}`);
   }
   const socket = `tinkerglass-${hex(8)}`;

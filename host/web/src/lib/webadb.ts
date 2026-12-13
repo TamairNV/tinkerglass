@@ -165,13 +165,12 @@ export class WebAdbDevice implements Device {
     };
   }
 
-  async push(path: string, data: Uint8Array, mode = 0o644): Promise<void> {
+  async push(path: string, data: Uint8Array): Promise<void> {
     const sync = await this.adb.sync();
     try {
       await sync.write({
         filename: path,
         file: new ReadableStream<Uint8Array>({ start(c) { c.enqueue(data); c.close(); } }),
-        permission: mode,
       });
     } finally {
       await sync.dispose();

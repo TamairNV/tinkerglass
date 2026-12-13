@@ -57,12 +57,14 @@
 #include <string.h>
 #include <poll.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 
 #include "pb_decode.h"
@@ -111,6 +113,16 @@ typedef struct iface {
     int after_n;
     pthread_t thread, ev_thread;
     atomic_int done, ev_done;
+    /* interactive PTY shell (at most one per interface; protected by pty_mu) */
+    pthread_mutex_t pty_mu;
+    int pty_fd;                          /* master fd, or -1 */
+    pid_t pty_pid;                       /* child process group leader, or 0 */
+    uint32_t pty_session;                /* monotonic id of the current/last PTY */
+    int pty_has_thr;
+    pthread_t pty_thr;
+    int pty_rfd;                         /* snapshot for pty_reader */
+    pid_t pty_rpid;
+    uint32_t pty_rsid;
 } iface;
 static iface g_if[NIF];
 
@@ -1122,6 +1134,254 @@ static void do_remove_legacy(const ctx *c, const tinkerglass_control_v1_RemoveLe
     tgd1(c, r, bin, "natartos", "remove", 1);
 }
 
+static int write_all(int fd, const uint8_t *b, size_t n);
+
+/* ---- root shell (one-shot exec and interactive PTY) ---------------------------------------- */
+
+static const char *shell_bin(void) {
+    return access("/system/bin/sh", X_OK) == 0 ? "/system/bin/sh" : "/bin/sh";
+}
+
+static void reset_child_signals(void) {
+    sigset_t empty;
+    sigemptyset(&empty);
+    pthread_sigmask(SIG_SETMASK, &empty, NULL);
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGINT, SIG_DFL);
+    signal(SIGHUP, SIG_DFL);
+    signal(SIGPIPE, SIG_DFL);
+}
+
+static int wait_exit_code(int st) {
+    if (WIFEXITED(st)) return WEXITSTATUS(st);
+    if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
+    return 1;
+}
+
+static void send_shell_data(iface *f, uint32_t id, const uint8_t *buf, size_t len, int exited, int exit_code) {
+    static __thread tinkerglass_control_v1_Event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.which_body = tinkerglass_control_v1_Event_shell_tag;
+    ev.body.shell.id = id;
+    if (len > sizeof ev.body.shell.data.bytes) len = sizeof ev.body.shell.data.bytes;
+    if (len) memcpy(ev.body.shell.data.bytes, buf, len);
+    ev.body.shell.data.size = (pb_size_t)len;
+    ev.body.shell.exited = exited != 0;
+    ev.body.shell.exit_code = exit_code;
+    send_event(f, &ev);
+}
+
+static void do_shell_exec(const ctx *c, const tinkerglass_control_v1_ShellExec *q, response *r) {
+    int p[2];
+    if (pipe2(p, O_CLOEXEC) < 0) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "pipe: %s", strerror(errno));
+        return;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(p[0]); close(p[1]);
+        set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "fork: %s", strerror(errno));
+        return;
+    }
+    if (pid == 0) {
+        reset_child_signals();
+        int dn = open("/dev/null", O_RDONLY);
+        if (dn >= 0) { dup2(dn, STDIN_FILENO); if (dn > 2) close(dn); }
+        dup2(p[1], STDOUT_FILENO);
+        dup2(p[1], STDERR_FILENO);
+        close(p[0]); close(p[1]);
+        execl(shell_bin(), "sh", "-c", q->command, (char *)NULL);
+        _exit(127);
+    }
+    close(p[1]);
+    uint8_t buf[8192];
+    for (;;) {
+        ssize_t n = read(p[0], buf, sizeof buf);
+        if (n < 0 && errno == EINTR && !g_term) continue;
+        if (n <= 0) break;
+        send_shell_data(c->f, c->id, buf, (size_t)n, 0, 0);
+    }
+    close(p[0]);
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    r->which_body = tinkerglass_control_v1_Response_shell_exit_tag;
+    r->body.shell_exit.exit_code = wait_exit_code(st);
+}
+
+static void *pty_reader(void *arg) {
+    iface *f = arg;
+    sigset_t s;
+    sigfillset(&s);
+    pthread_sigmask(SIG_BLOCK, &s, NULL);
+    int fd = f->pty_rfd;
+    pid_t pid = f->pty_rpid;
+    uint32_t sid = f->pty_rsid;
+    uint8_t buf[8192];
+    while (!g_term) {
+        struct pollfd pfd = { .fd = fd, .events = POLLIN };
+        int pr = poll(&pfd, 1, 200);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) {
+            /* check whether the master was closed by pty_close */
+            pthread_mutex_lock(&f->pty_mu);
+            int alive = (f->pty_fd == fd);
+            pthread_mutex_unlock(&f->pty_mu);
+            if (!alive) break;
+            continue;
+        }
+        if (pfd.revents & (POLLIN | POLLHUP)) {
+            ssize_t n = read(fd, buf, sizeof buf);
+            if (n > 0) {
+                send_shell_data(f, sid, buf, (size_t)n, 0, 0);
+                continue;
+            }
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        if (pfd.revents & (POLLERR | POLLNVAL)) break;
+    }
+    int st = 0, reaped = 0;
+    for (int i = 0; i < 20; i++) {
+        pid_t w = waitpid(pid, &st, WNOHANG);
+        if (w == pid) { reaped = 1; break; }
+        if (w < 0) { reaped = 1; break; }
+        tgc_sleep_ms(25);
+    }
+    if (!reaped) {
+        kill(-pid, SIGHUP);
+        kill(-pid, SIGKILL);
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    }
+    int notify = 0;
+    pthread_mutex_lock(&f->pty_mu);
+    if (f->pty_fd == fd) {
+        close(fd);
+        f->pty_fd = -1;
+        f->pty_pid = 0;
+        notify = 1;
+    }
+    pthread_mutex_unlock(&f->pty_mu);
+    if (notify && !g_term) send_shell_data(f, sid, NULL, 0, 1, wait_exit_code(st));
+    return NULL;
+}
+
+static void pty_close(iface *f) {
+    int fd = -1, has = 0;
+    pid_t pid = 0;
+    pthread_t thr;
+    pthread_mutex_lock(&f->pty_mu);
+    fd = f->pty_fd;
+    pid = f->pty_pid;
+    has = f->pty_has_thr;
+    thr = f->pty_thr;
+    f->pty_fd = -1;
+    f->pty_pid = 0;
+    f->pty_has_thr = 0;
+    pthread_mutex_unlock(&f->pty_mu);
+    if (pid > 0) kill(-pid, SIGHUP);
+    if (fd >= 0) close(fd);
+    if (has) pthread_join(thr, NULL);
+}
+
+static void do_shell_open(iface *f, const tinkerglass_control_v1_ShellOpen *q, response *r) {
+    pty_close(f);
+    int master = open("/dev/ptmx", O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (master < 0) {
+        set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "open /dev/ptmx: %s", strerror(errno));
+        return;
+    }
+    char pts[64];
+    if (grantpt(master) < 0 || unlockpt(master) < 0 || ptsname_r(master, pts, sizeof pts) != 0) {
+        int e = errno;
+        close(master);
+        set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "pty setup: %s", strerror(e));
+        return;
+    }
+    struct winsize ws = {
+        .ws_row = (unsigned short)(q->rows ? q->rows : 24),
+        .ws_col = (unsigned short)(q->cols ? q->cols : 80),
+    };
+    ioctl(master, TIOCSWINSZ, &ws);
+    pid_t pid = fork();
+    if (pid < 0) {
+        int e = errno;
+        close(master);
+        set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "fork: %s", strerror(e));
+        return;
+    }
+    if (pid == 0) {
+        reset_child_signals();
+        setsid();
+        int slave = open(pts, O_RDWR);
+        if (slave < 0) _exit(126);
+        ioctl(slave, TIOCSCTTY, 0);
+        ioctl(slave, TIOCSWINSZ, &ws);
+        dup2(slave, STDIN_FILENO);
+        dup2(slave, STDOUT_FILENO);
+        dup2(slave, STDERR_FILENO);
+        if (slave > 2) close(slave);
+        close(master);
+        setenv("TERM", q->term[0] ? q->term : "xterm-256color", 1);
+        const char *sh = shell_bin();
+        if (q->command[0]) execl(sh, "sh", "-c", q->command, (char *)NULL);
+        else execl(sh, "sh", (char *)NULL);
+        _exit(127);
+    }
+    pthread_mutex_lock(&f->pty_mu);
+    uint32_t sid = ++f->pty_session;
+    f->pty_fd = master;
+    f->pty_pid = pid;
+    f->pty_rfd = master;
+    f->pty_rpid = pid;
+    f->pty_rsid = sid;
+    int ok = pthread_create(&f->pty_thr, NULL, pty_reader, f) == 0;
+    f->pty_has_thr = ok;
+    pthread_mutex_unlock(&f->pty_mu);
+    if (!ok) {
+        kill(-pid, SIGKILL);
+        close(master);
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+        pthread_mutex_lock(&f->pty_mu);
+        f->pty_fd = -1; f->pty_pid = 0;
+        pthread_mutex_unlock(&f->pty_mu);
+        set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "cannot start shell reader thread");
+        return;
+    }
+    r->which_body = tinkerglass_control_v1_Response_shell_opened_tag;
+    r->body.shell_opened.session = sid;
+}
+
+static void do_shell_input(iface *f, const tinkerglass_control_v1_ShellInput *q, response *r) {
+    pthread_mutex_lock(&f->pty_mu);
+    int fd = (f->pty_session == q->session) ? f->pty_fd : -1;
+    int rc = 0;
+    if (fd >= 0 && q->data.size > 0) rc = write_all(fd, q->data.bytes, q->data.size);
+    pthread_mutex_unlock(&f->pty_mu);
+    if (fd < 0) set_msg(r, tinkerglass_control_v1_Code_CODE_NOT_FOUND, "no open shell session %u", (unsigned)q->session);
+    else if (rc < 0) set_msg(r, tinkerglass_control_v1_Code_CODE_IO, "shell write: %s", strerror(errno));
+}
+
+static void do_shell_resize(iface *f, const tinkerglass_control_v1_ShellResize *q, response *r) {
+    pthread_mutex_lock(&f->pty_mu);
+    int fd = (f->pty_session == q->session) ? f->pty_fd : -1;
+    if (fd >= 0) {
+        struct winsize ws = { .ws_row = (unsigned short)q->rows, .ws_col = (unsigned short)q->cols };
+        ioctl(fd, TIOCSWINSZ, &ws);
+    }
+    pthread_mutex_unlock(&f->pty_mu);
+    if (fd < 0) set_msg(r, tinkerglass_control_v1_Code_CODE_NOT_FOUND, "no open shell session %u", (unsigned)q->session);
+}
+
+static void do_shell_close(iface *f, const tinkerglass_control_v1_ShellClose *q) {
+    pthread_mutex_lock(&f->pty_mu);
+    int match = !q->session || f->pty_session == q->session;
+    pthread_mutex_unlock(&f->pty_mu);
+    if (match) pty_close(f);
+}
+
 static void handle_request(iface *f, const tinkerglass_control_v1_Request *q, response *r) {
     r->id = q->id;
     if (g_adb) tgc_legacy_data();     /* an install of 0.3.0 or older keeps its data elsewhere */
@@ -1152,6 +1412,11 @@ static void handle_request(iface *f, const tinkerglass_control_v1_Request *q, re
     case tinkerglass_control_v1_Request_journal_tag: do_journal(&q->body.journal); break;
     case tinkerglass_control_v1_Request_legacy_tag: do_legacy(r); break;
     case tinkerglass_control_v1_Request_remove_legacy_tag: do_remove_legacy(&c, &q->body.remove_legacy, r); break;
+    case tinkerglass_control_v1_Request_shell_exec_tag: do_shell_exec(&c, &q->body.shell_exec, r); break;
+    case tinkerglass_control_v1_Request_shell_open_tag: do_shell_open(f, &q->body.shell_open, r); break;
+    case tinkerglass_control_v1_Request_shell_input_tag: do_shell_input(f, &q->body.shell_input, r); break;
+    case tinkerglass_control_v1_Request_shell_resize_tag: do_shell_resize(f, &q->body.shell_resize, r); break;
+    case tinkerglass_control_v1_Request_shell_close_tag: do_shell_close(f, &q->body.shell_close); break;
     default:
         set_msg(r, tinkerglass_control_v1_Code_CODE_UNKNOWN_REQUEST,
                 "this tinkerglass version does not know that request (update the mods)");
@@ -1410,6 +1675,7 @@ static void serve(iface *f) {
         if (r == FRAME_IO) {
             /* a host's client leaving is the normal end, not worth a line */
             if (!g_term && (!g_adb || errno)) lg('I', "%s: closed (%s)", f->name, errno ? strerror(errno) : "end of input");
+            pty_close(f);
             return;
         }
         if (r == FRAME_BAD) {
@@ -1429,6 +1695,7 @@ static void serve(iface *f) {
             const tinkerglass_control_v1_Hello *h = &in.body.hello;
             lg('I', "%s: hello from \"%s\" (role %d, protocol %u)", f->name, h->client, (int)h->role,
                (unsigned)h->protocol);
+            pty_close(f);
             atomic_store(&f->topics, 0);
             out.which_body = tinkerglass_control_v1_ServerMessage_welcome_tag;
             tinkerglass_control_v1_Welcome *w = &out.body.welcome;
@@ -1462,9 +1729,11 @@ static void serve(iface *f) {
         run_after(f);                    /* a request that ends the session: once its answer is out */
         if (sent < 0) {
             if (!g_term) lg('I', "%s: write failed (%s)", f->name, strerror(errno));
+            pty_close(f);
             return;
         }
     }
+    pty_close(f);
 }
 
 static void *iface_thread(void *arg) {
@@ -1665,8 +1934,9 @@ static int serve_socket(const char *name) {
     g_client = c;
     if (g_term) shutdown(c, SHUT_RDWR);          /* the watch may have looked before g_client was set */
     iface *f = &g_if[0];
-    *f = (iface){ .n = 0, .out = c, .in = c, .fifo = 1, .name = "adb" };
+    *f = (iface){ .n = 0, .out = c, .in = c, .fifo = 1, .name = "adb", .pty_fd = -1 };
     pthread_mutex_init(&f->wmu, NULL);
+    pthread_mutex_init(&f->pty_mu, NULL);
     int started = pthread_create(&f->ev_thread, NULL, event_thread, f) == 0 ? 1 << NIF : 0;
     atomic_store(&f->done, 1);
     serve(f);
@@ -1709,9 +1979,10 @@ int main(int argc, char **argv) {
 
     int started = 0;
     for (int i = 0; i < NIF; i++) {
-        g_if[i] = (iface){ .n = i, .out = -1, .in = -1 };
+        g_if[i] = (iface){ .n = i, .out = -1, .in = -1, .pty_fd = -1 };
         snprintf(g_if[i].name, sizeof g_if[i].name, "control %d", i);
         pthread_mutex_init(&g_if[i].wmu, NULL);
+        pthread_mutex_init(&g_if[i].pty_mu, NULL);
         if (pthread_create(&g_if[i].thread, NULL, iface_thread, &g_if[i]) != 0) {
             lg('E', "control %d: no thread", i);
             atomic_store(&g_if[i].done, 1);

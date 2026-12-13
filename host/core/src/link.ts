@@ -11,7 +11,7 @@ import { device as contract } from "./contract.ts";
 import {
   BootMode, ClientMessage, Code, PowerAction, Protocol, ServerMessage, UsbAction,
   type Committed, type Config, type ConfigSet, type Event, type FileData, type Launch, type Launched, type Legacy,
-  type ModSchema, type Mount, type Progress, type Request, type Response, type Role, type Rolled, type Setting, type Status, type Topic,
+  type ModSchema, type Mount, type Progress, type Request, type Response, type Role, type Rolled, type Setting, type ShellData, type Status, type Topic,
   type Uninstalled, type UsbState, type Welcome,
 } from "./gen/tinkerglass-control.ts";
 
@@ -145,6 +145,16 @@ const send = (m: ClientMessage) => frame(ClientMessage.encode(m).finish());
 
 export interface WriteRequest { path: string; offset?: number; data?: Uint8Array; last?: boolean; remove?: boolean }
 
+export interface ShellSession {
+  readonly session: number;
+  write(data: Uint8Array | string): Promise<void>;
+  resize(rows: number, cols: number): Promise<void>;
+  close(): Promise<void>;
+  readonly exited: Promise<number>;
+}
+
+const SHELL_INPUT_MAX = 4096;
+
 export class ControlLink {
   private reader = new FrameReader();
   private queue: Uint8Array[] = [];
@@ -152,6 +162,9 @@ export class ControlLink {
   private pending = new Map<number, { ok: (r: Response) => void; fail: (e: Error) => void }>();
   private listeners = new Set<(e: LinkEvent) => void>();
   private progress = new Map<number, OnProgress>();
+  private shellExecOut = new Map<number, (data: Uint8Array) => void>();
+  private shellPty = new Map<number, { data: (b: Uint8Array) => void; exit: (code: number) => void; fail: (e: Error) => void }>();
+  private earlyShell = new Map<number, ShellData[]>();
   private pumping = false;
   private closed = false;
   /** set once the link failed (the goggles went away, or the session ended) */
@@ -181,6 +194,20 @@ export class ControlLink {
           } else if (m?.$case === "event" && m.value.body?.$case === "progress") {
             const p: Progress = m.value.body.value;
             this.progress.get(p.request)?.(p.step, p.writing);
+          } else if (m?.$case === "event" && m.value.body?.$case === "shell") {
+            const sh: ShellData = m.value.body.value;
+            const execFn = this.shellExecOut.get(sh.id);
+            const pty = this.shellPty.get(sh.id);
+            if (execFn) {
+              if (sh.data.length) execFn(sh.data);
+            } else if (pty) {
+              if (sh.data.length) pty.data(sh.data);
+              if (sh.exited) { this.shellPty.delete(sh.id); pty.exit(sh.exitCode); }
+            } else {
+              // PTY output can arrive before ShellOpened is decoded: buffer briefly for openShell
+              const buf = this.earlyShell.get(sh.id) ?? [];
+              if (buf.length < 64) { buf.push(sh); this.earlyShell.set(sh.id, buf); }
+            }
           } else if (m?.$case === "event" && m.value.body?.$case === "closing") {
             // the server ends (the session stops or restarts): the interface stays, but the next
             // server knows nothing of this client; reconnect
@@ -195,6 +222,9 @@ export class ControlLink {
         const gone = new LinkError(`the control link is gone: ${this.lost.message}`);
         for (const p of this.pending.values()) p.fail(gone);
         this.pending.clear();
+        for (const s of this.shellPty.values()) s.fail(gone);
+        this.shellPty.clear();
+        this.earlyShell.clear();
         if (!this.closed) for (const l of this.listeners) l({ $case: "closing", value: { reason: this.lost.message } });
       }
     })();
@@ -238,12 +268,19 @@ export class ControlLink {
     return this.welcome;
   }
 
-  private async request(body: Request["body"], timeoutMs: number, what = body?.$case ?? "request", onProgress?: OnProgress): Promise<Response> {
+  private async request(
+    body: Request["body"],
+    timeoutMs: number,
+    what = body?.$case ?? "request",
+    onProgress?: OnProgress,
+    onShell?: (data: Uint8Array) => void,
+  ): Promise<Response> {
     if (this.lost) throw new LinkError(`${what}: the control link is gone: ${this.lost.message}`);
     const id = this.nextId++;
     const wait = new Promise<Response>((ok, fail) => this.pending.set(id, { ok, fail }));
     wait.catch(() => {});
     if (onProgress) this.progress.set(id, onProgress);
+    if (onShell) this.shellExecOut.set(id, onShell);
     const exchange = Promise.all([
       this.pipe.send(send({ body: { $case: "request", value: { id, body } } })),
       wait,
@@ -256,6 +293,7 @@ export class ControlLink {
     } finally {
       this.pending.delete(id);
       this.progress.delete(id);
+      this.shellExecOut.delete(id);
     }
   }
 
@@ -448,6 +486,79 @@ export class ControlLink {
   /** Remove natartos with the stage's tgd (it takes /vendor's lock like an install). */
   async removeLegacy(stage: string, onProgress?: OnProgress): Promise<string> {
     return (await this.ok({ $case: "removeLegacy", value: { stage } }, "natartos removal", TIMEOUTS.legacy, onProgress)).message;
+  }
+
+  /** Run a one-shot shell command (`sh -c`, stdout and stderr merged). Never throws on non-zero exit. */
+  async shellExec(command: string, timeoutMs = 60_000): Promise<{ out: string; code: number }> {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    const r = await this.request(
+      { $case: "shellExec", value: { command } },
+      timeoutMs,
+      "running a shell command",
+      undefined,
+      (d) => { chunks.push(d); total += d.length; },
+    );
+    if (r.code !== Code.OK) throw new LinkError(r.message || `running a shell command: code ${r.code}`, r.code);
+    const all = new Uint8Array(total);
+    let at = 0;
+    for (const c of chunks) { all.set(c, at); at += c.length; }
+    const exitCode = reply(r, "shellExit")?.exitCode ?? 0;
+    return { out: new TextDecoder().decode(all), code: exitCode };
+  }
+
+  /** Open an interactive PTY shell on this link (at most one per interface). */
+  async openShell(opts: {
+    command?: string;
+    rows?: number;
+    cols?: number;
+    term?: string;
+    onData: (data: Uint8Array) => void;
+  }): Promise<ShellSession> {
+    const r = await this.ok(
+      { $case: "shellOpen", value: { command: opts.command ?? "", rows: opts.rows ?? 24, cols: opts.cols ?? 80, term: opts.term ?? "xterm-256color" } },
+      "opening a shell",
+    );
+    const session = reply(r, "shellOpened")?.session;
+    if (!session) throw new LinkError("opening a shell: no session id");
+    let resolveExit!: (code: number) => void;
+    let rejectExit!: (e: Error) => void;
+    const exited = new Promise<number>((ok, fail) => { resolveExit = ok; rejectExit = fail; });
+    exited.catch(() => {});
+    let done = false;
+    const onExit = (code: number) => { if (!done) { done = true; resolveExit(code); } };
+    const onFail = (e: Error) => { if (!done) { done = true; rejectExit(e); } };
+    this.shellPty.set(session, { data: opts.onData, exit: onExit, fail: onFail });
+    const early = this.earlyShell.get(session);
+    if (early) {
+      this.earlyShell.delete(session);
+      for (const sh of early) {
+        if (sh.data.length) opts.onData(sh.data);
+        if (sh.exited) { this.shellPty.delete(session); onExit(sh.exitCode); }
+      }
+    }
+    const enc = new TextEncoder();
+    const link = this;
+    return {
+      session,
+      exited,
+      async write(data: Uint8Array | string) {
+        const bytes = typeof data === "string" ? enc.encode(data) : data;
+        for (let off = 0; off < bytes.length; off += SHELL_INPUT_MAX) {
+          await link.ok({ $case: "shellInput", value: { session, data: bytes.subarray(off, off + SHELL_INPUT_MAX) } }, "writing to the shell");
+        }
+      },
+      resize: async (rows: number, cols: number) => {
+        await link.ok({ $case: "shellResize", value: { session, rows, cols } }, "resizing the shell");
+      },
+      close: async () => {
+        link.shellPty.delete(session);
+        onExit(0);
+        if (!link.lost && !link.closed) {
+          await link.ok({ $case: "shellClose", value: { session } }, "closing the shell").catch(() => {});
+        }
+      },
+    };
   }
 
   async status(timeoutMs: number = TIMEOUTS.read): Promise<Status> {

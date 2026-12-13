@@ -107,6 +107,11 @@ message Request {
     Journal journal = 24;
     GetLegacy legacy = 25;
     RemoveLegacy remove_legacy = 26;
+    ShellExec shell_exec = 32;
+    ShellOpen shell_open = 33;
+    ShellInput shell_input = 34;
+    ShellResize shell_resize = 35;
+    ShellClose shell_close = 36;
   }
   reserved 27 to 31;
 }
@@ -147,6 +152,8 @@ message Response {
     Uninstalled uninstalled = 15;
     UsbState usb = 16;
     Legacy legacy = 17;
+    ShellExit shell_exit = 18;
+    ShellOpened shell_opened = 19;
   }
 }
 
@@ -556,6 +563,7 @@ message Event {
     Closing closing = 3;
     LogLines log = 4;
     Progress progress = 5;
+    ShellData shell = 6;
   }
 }
 
@@ -571,6 +579,56 @@ message Progress {
   uint32 request = 1;               // the request's id
   string step = 2;                  // a line of tgd's log, or what the server does now
   bool writing = 3;                 // /vendor or the boot trigger is being written: no power-off now
+}
+
+// ---- root shell (developer tools: terminal, remote screen, keys, ui, dmesg) --------------------
+// One-shot command (`ShellExec`) and interactive PTY (`ShellOpen`/`Input`/`Resize`/`Close`).
+// Both stream output as `ShellData` events on this interface without a subscription.
+
+// Run `command` with `sh -c` (stdout and stderr merged). Output streams in `ShellData` events
+// with `id` = the request's id (`exited` false); `ShellExit` follows after the last chunk.
+message ShellExec {
+  string command = 1;
+}
+
+message ShellExit {
+  int32 exit_code = 1;              // wait status exit code, or 128 + signal
+}
+
+// Open an interactive PTY shell on this interface (at most one per interface; opening a new one
+// closes any previous one). Output streams in `ShellData` with `id` = `session`, ending with
+// `exited` = true and `exit_code`.
+message ShellOpen {
+  string command = 1;               // passed to `sh -c`; empty starts an interactive sh
+  uint32 rows = 2;
+  uint32 cols = 3;
+  string term = 4;                  // TERM, e.g. "xterm-256color"
+}
+
+message ShellOpened {
+  uint32 session = 1;
+}
+
+message ShellInput {
+  uint32 session = 1;
+  bytes data = 2;
+}
+
+message ShellResize {
+  uint32 session = 1;
+  uint32 rows = 2;
+  uint32 cols = 3;
+}
+
+message ShellClose {
+  uint32 session = 1;
+}
+
+message ShellData {
+  uint32 id = 1;                    // Request.id for ShellExec; ShellOpened.session for a PTY
+  bytes data = 2;
+  bool exited = 3;                  // PTY only: the shell exited (`exit_code` is valid)
+  int32 exit_code = 4;
 }
 
 message ConfigChanged {

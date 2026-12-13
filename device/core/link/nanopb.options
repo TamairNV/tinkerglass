@@ -70,3 +70,8 @@ tinkerglass.control.v1.Legacy.version max_size:64
 tinkerglass.control.v1.RemoveLegacy.stage max_size:200
 tinkerglass.control.v1.LogLines.text max_size:8192
 tinkerglass.control.v1.Progress.step max_size:300
+tinkerglass.control.v1.ShellExec.command max_size:8192
+tinkerglass.control.v1.ShellOpen.command max_size:256
+tinkerglass.control.v1.ShellOpen.term max_size:32
+tinkerglass.control.v1.ShellInput.data max_size:4096
+tinkerglass.control.v1.ShellData.data max_size:8192

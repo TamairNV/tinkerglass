@@ -512,7 +512,9 @@ commit) or `--bundle`/`--pr`.
 **The fallback rule.** A transport that works is not switched. When the link drops and no
 operation runs, the web app connects again in the default order — the link once, then ADB with
 its own server — and keeps whichever answers; without ADB it keeps looking for the link (the mods
-restarting). Reconnect does the same. An operation that runs (install, start, stop) reconnects
+restarting). Reconnect does the same. One case skips the link: a session this page stopped took
+its link server with it, so there is nothing to Hello at; the page goes straight to ADB, which
+reads the stopped state (and the Logs and More tabs keep working). An operation that runs (install, start, stop) reconnects
 itself in both the web app and `tg`: it tries USB control 0 three times, then falls back to ADB.
 Goggles that stay enforcing (the host's server could not switch SELinux, below) are refused at
 once with the reason, and nothing retries.

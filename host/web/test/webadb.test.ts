@@ -33,6 +33,29 @@ test("an in-place WebADB reconnect cannot swap the goggles behind revealed setti
   assert.equal(dev.adb.serial, a.serial);
 });
 
+test("an ADB claim refused by a USB state change is retried, not taken for another program", async (t) => {
+  let connects = 0;
+  const connection = { inEndpoint: { endpointNumber: 1 }, outEndpoint: { endpointNumber: 2 } };
+  const device = {
+    serial: "goggles-a", raw: { vendorId: 1, serialNumber: "goggles-a", async close() {} },
+    async connect() {
+      connects++;
+      // the page's own link side closed this USBDevice a moment ago
+      if (connects < 3) throw Object.assign(new Error("Failed to execute 'transferIn' on 'USBDevice': An operation that changes the device state is in progress."), { name: "InvalidStateError" });
+      return connection;
+    },
+  };
+  const saved = Object.getOwnPropertyDescriptor(AdbDaemonWebUsbDeviceManager, "BROWSER")!;
+  Object.defineProperty(AdbDaemonWebUsbDeviceManager, "BROWSER", { value: { async getDevices() { return [device]; } } });
+  t.after(() => Object.defineProperty(AdbDaemonWebUsbDeviceManager, "BROWSER", saved));
+  t.mock.method(WebAdbDevice.prototype, "sh", async (cmd: string) => ({ code: 0, out: cmd.startsWith("getenforce") ? "Permissive" : "" }));
+  t.mock.method(AdbDaemonTransport, "authenticate", async () => ({ serial: "goggles-a", clientFeatures: [], async close() {} }));
+
+  const dev = await WebAdbDevice.connect(false);
+  assert.equal(connects, 3);
+  assert.equal(dev.adb.serial, "goggles-a");
+});
+
 test("an ADB handshake that gets no answer is tried once more on a reset connection, then fails", async (t) => {
   const calls: string[] = [];
   const raw = {

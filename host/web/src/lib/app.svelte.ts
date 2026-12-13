@@ -82,6 +82,8 @@ class App {
   /** the control link is held by another program (another tab, DJI Assistant, eyepiece-pc):
    *  this page uses ADB and does not try the link again until Reconnect */
   linkBusy = $state<string | null>(null);
+  /** the session is ending because this page asked (stop, pause): the link will not answer */
+  private ended = false;
   busy = $state<string | null>(null);
   /** the mod that was saved last: its card shows "Saved" in place of "Auto-saves" for a moment
    *  (the pill keeps its width, so nothing moves) */
@@ -250,8 +252,14 @@ class App {
       this.log(`error: ${msg}`);
     } finally {
       this.busy = outer;
-      // a link that could not be opened while an operation ran is tried again now
-      if (!outer && !this.g && this.usb) void this.findLink();
+      // a link that could not be opened while an operation ran is tried again now; one that went
+      // with a session this page stopped is not tried at all (ADB reads the stopped state)
+      if (!outer && !this.g && !this.dev && this.usb) {
+        const ended = this.ended;
+        this.ended = false;
+        if (ended) void this.fallBack(true);
+        else void this.findLink();
+      }
     }
   }
 
@@ -300,6 +308,7 @@ class App {
     link.onEvent((e) => this.onLinkEvent(link, e));
     await link.subscribe([Topic.STATUS, Topic.CONFIG]);
     this.linkBusy = null;
+    this.ended = false;
     this.log(`control link: tinkerglass ${link.welcome?.version ?? "?"} on control 0`);
   }
 
@@ -319,20 +328,25 @@ class App {
    *  two seconds. */
   private linkGone() {
     void this.closeLink();
-    if (this.busy) return;
+    if (this.busy) return;               // the operation that ran ends in the guard's finally
+    const ended = this.ended;
+    this.ended = false;
     if (this.status) this.status = { ...this.status, session: { running: false, info: null, health: null } };
-    void this.fallBack();
+    void this.fallBack(ended);
   }
 
-  private async fallBack() {
+  /** `skipLink`: the session ended because this page stopped it — no Hello on an interface whose
+   *  server is gone (it would hang for the write timeout and leave the claim behind). */
+  private async fallBack(skipLink = false) {
     // as things are when the link went (a reconnect meanwhile decides for itself)
     const disconnected = this.disconnected;
     const next = transportAfterLoss({ adbGranted: !!(await grantedAdbDevice().catch(() => undefined)), disconnected });
     if (this.link || this.dev || this.busy) return;
     if (next === "none") return;
-    this.log("the control link went: connecting again (the link first, else ADB)");
+    this.log(skipLink ? "the control link went with the session: connecting ADB"
+      : "the control link went: connecting again (the link first, else ADB)");
     // the default order: the link once, then ADB; restore() does exactly that
-    await this.restore();
+    await this.restore(skipLink);
     if (!this.link && !this.dev && !this.disconnected && this.usb) void this.findLink();
   }
 
@@ -487,6 +501,7 @@ class App {
    *  else a granted ADB device, else enable ADB over DUML first. */
   connect = () => this.guard("Connecting", async () => {
     this.linkBusy = null;
+    this.ended = false;
     this.disconnected = false;
     this.lost = false;
     this.screen = "connecting";
@@ -675,11 +690,11 @@ class App {
   /** The goggles are on the bus again (or the user asked): the link first, else ADB, which can
    *  read the status also when the mods are stopped. Never throws: a still failing attempt is
    *  just logged and the next USB connect event or click tries again. */
-  private async restore(): Promise<void> {
+  private async restore(skipLink = false): Promise<void> {
     if (this.disconnected || this.restoring) return;
     this.restoring = true;
     try {
-      const d = await this.tinkerglassDevice();
+      const d = skipLink ? undefined : await this.tinkerglassDevice();
       if (d) {
         try {
           await this.openLink(d);
@@ -812,7 +827,8 @@ class App {
   stop = () => this.guard("Stopping", () => this.changing(true, async (g) => {
     const r = await g.link.stop();
     this.log(r.message);
-    if (!r.ending) this.status = await g.status();
+    if (r.ending) this.ended = true;
+    else this.status = await g.status();
   }));
 
   /** Change some settings of a mod. A change that is not live reloads the UI: the goggles start
@@ -907,7 +923,10 @@ class App {
   safeMode = (on: boolean) => this.guard(on ? "Pausing mods" : "Resuming mods", () => this.changing(on, async (g) => {
     this.log(await setBootMode(g, on ? "never" : this.status?.armed ? "on" : "off"));
     if (!on) await this.watched("restart", "Starting the mods", () => startSession(g, this.session()));
-    else if (!g.link.lost) this.status = await g.status();
+    else {
+      if (this.status?.session.running) this.ended = true;
+      if (!g.link.lost) this.status = await g.status();
+    }
   }));
 
   remove = (purge: boolean) => this.guard("Uninstalling", () => this.changing(true, async (g) => {

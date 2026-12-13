@@ -68,12 +68,17 @@ test("the web app uses one transport at a time, and only the goggles it is conne
   }
   class Usb {
     vendorId = 1;
+    connects = 0;
     configurations = [{ interfaces: [{ alternates: [{ interfaceClass: USB_CLASS, interfaceSubclass: USB_SUBCLASS,
       interfaceProtocol: USB_PROTOCOL.control0 }] }] }];
     /** model a link whose server is gone (a stopped session): no Hello answer */
     fail = false;
     constructor(readonly serialNumber: string) {}
-    async connect() { if (this.fail) throw new Error("control 0: no answer"); return new Link(`usb-${this.serialNumber}`, true); }
+    async connect() {
+      this.connects++;
+      if (this.fail) throw new Error("control 0: no answer");
+      return new Link(`usb-${this.serialNumber}`, true);
+    }
   }
   class AdbFixture {
     closes = 0;
@@ -93,6 +98,8 @@ test("the web app uses one transport at a time, and only the goggles it is conne
   const { app } = await import("../src/lib/app.svelte.ts");
   app.bundle = {} as Bundle;
   const password = async () => (await app.g?.getConfig("network"))?.ap_psk;
+  const grant = (...devices: unknown[]) =>
+    Object.defineProperty(navigator, "usb", { configurable: true, value: { async getDevices() { return devices; }, addEventListener() {} } });
   const loseLink = () => {
     app.disconnected = true;
     assert.ok(emit);
@@ -237,8 +244,7 @@ test("the web app uses one transport at a time, and only the goggles it is conne
     }
     const busy = new BusyUsb("busy");
     fx.adbConnect = async (_exact, usb) => { const d = new AdbFixture((usb as Usb | undefined) ?? b); adbs.push(d); return d; };
-    Object.defineProperty(navigator, "usb", { configurable: true, value: { async getDevices() { return [busy]; }, addEventListener() {} } });
-    t.after(() => Object.defineProperty(navigator, "usb", { configurable: true, value: { async getDevices() { return [b]; }, addEventListener() {} } }));
+    grant(busy);
     app.disconnected = false;
     app.dev = asAdb(new AdbFixture(b));
     app.usb = busy as unknown as USBDevice;
@@ -254,6 +260,22 @@ test("the web app uses one transport at a time, and only the goggles it is conne
     assert.equal(busy.connects, 2, "Reconnect tries the link once");
     assert.equal(app.dev, asAdb(adbs.at(-1)!), "still on ADB");
     await app.disconnect();
+    grant(b);
+  });
+
+  await t.test("a link that went with a session this page stopped goes straight to ADB", async () => {
+    grant(b);
+    app.disconnected = false;
+    await app.reconnect();
+    assert.equal(app.g?.via, "usb");
+    b.connects = 0;
+    (app as unknown as { ended: boolean }).ended = true;
+    assert.ok(emit);
+    emit({ $case: "closing", closing: { reason: "fixture" } });
+    for (let i = 0; i < 400 && app.g?.via !== "adb"; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(app.g?.via, "adb");
+    assert.equal(b.connects, 0, "no Hello on an interface whose server went with the session");
+    await app.disconnect();
   });
 
   await t.test("a link closed by a USB state change is retried, not reported as another program", async () => {
@@ -265,8 +287,7 @@ test("the web app uses one transport at a time, and only the goggles it is conne
       }
     }
     const state = new StateUsb("state");
-    Object.defineProperty(navigator, "usb", { configurable: true, value: { async getDevices() { return [state]; }, addEventListener() {} } });
-    t.after(() => Object.defineProperty(navigator, "usb", { configurable: true, value: { async getDevices() { return [b]; }, addEventListener() {} } }));
+    grant(state);
     app.disconnected = false;
     app.dev = asAdb(new AdbFixture(b));
     app.usb = state as unknown as USBDevice;
@@ -274,5 +295,6 @@ test("the web app uses one transport at a time, and only the goggles it is conne
     assert.equal(app.linkBusy, null, "no 'held by another program' note for this page's own USB state change");
     assert.equal(app.dev, null, "let go of ADB to retry the link");
     await app.disconnect();
+    grant(b);
   });
 });

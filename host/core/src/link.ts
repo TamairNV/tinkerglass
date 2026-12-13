@@ -581,23 +581,25 @@ export interface UsbInterface extends Pipe {
  *  another's interface (PC Display and Screen Cast share it). */
 const videoHeld = new WeakSet<USBDevice>();
 
-/** Chrome refuses every interface state change while another one is in flight ("An operation that
- *  changes interface state is in progress"): after this page's own release or close, or another
- *  tab's. It clears within a moment and is not a program holding the interface. */
-const inFlight = (e: unknown) =>
-  e instanceof Error && (e.name === "InvalidStateError" || /operation that changes interface state/i.test(e.message));
+/** Chrome's refusal of any interface or device state change while another one is in flight — after
+ *  this page's own release or close (the link and its ADB share one USBDevice), or another tab's —
+ *  and a transfer its own close cancelled. Both clear within a moment and are not a program
+ *  holding the interface. */
+export const usbStateBusy = (e: unknown) => e instanceof Error &&
+  (e.name === "InvalidStateError" || e.name === "AbortError" ||
+    /operation that changes (the )?(interface|device) state|must be opened first|transfer was cancelled/i.test(e.message));
 
 /** The wait for such a state change to settle, before a claim failure is taken as a refusal. */
 const CLAIM_TRIES = 10;
 const CLAIM_MS = 150;
 
-/** Runs an interface state change, retrying only while the refusal is such a state change. */
+/** Runs an interface state change, retrying while the refusal is another state change in flight. */
 async function retried<T>(fn: () => Promise<T>): Promise<T> {
   for (let i = 0; ; i++) {
     try {
       return await fn();
     } catch (e) {
-      if (i >= CLAIM_TRIES || !inFlight(e)) throw e;
+      if (i >= CLAIM_TRIES || !usbStateBusy(e)) throw e;
       await new Promise((r) => setTimeout(r, CLAIM_MS));
     }
   }
@@ -633,12 +635,18 @@ async function claim(dev: USBDevice, protocol: number, what: string, released: (
   const epOut = alt.endpoints.find((e) => e.direction === "out" && e.type === "bulk");
   if (!epIn || !epOut) throw new LinkError(`the tinkerglass ${what} has no bulk endpoint pair`);
   try {
-    await retried(() => dev.claimInterface(iface.interfaceNumber));
+    // open/select again as well: another path of this page (its ADB) may have closed the device
+    // between the lookup above and now
+    await retried(async () => {
+      if (!dev.opened) await dev.open();
+      if (!dev.configuration) await dev.selectConfiguration(1);
+      await dev.claimInterface(iface.interfaceNumber);
+    });
   } catch (e) {
     // Chrome claims per interface: only a program that claims this very interface is meant.
     // Control 1 is eyepiece-pc's, the video interface the streamers'; DJI Assistant never
     // claims ours (it takes the device for its own interfaces).
-    if (inFlight(e)) throw new LinkError(`The goggles' ${what} stayed busy with a USB state change: ${(e as Error).message}`);
+    if (usbStateBusy(e)) throw new LinkError(`The goggles' ${what} could not be claimed: ${(e as Error).message}`);
     const holder = protocol === USB_PROTOCOL.control1 ? "eyepiece-pc streaming to the goggles"
       : protocol === USB_PROTOCOL.video ? "PC Display or Screen Cast streaming (this page or eyepiece-pc)"
       : "another tab or window with this app, or a tinkerglass command in a terminal";
@@ -647,7 +655,7 @@ async function claim(dev: USBDevice, protocol: number, what: string, released: (
       "- none of these: replug the goggles");
   }
   const packetSize = epOut.packetSize || 512;
-  let closed = false;
+  let closing: Promise<void> | undefined;
   return {
     interfaceNumber: iface.interfaceNumber,
     packetSize,
@@ -661,11 +669,12 @@ async function claim(dev: USBDevice, protocol: number, what: string, released: (
       if (r.status !== "ok") throw new LinkError(`USB read: ${r.status}`);
       return r.data ? new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength) : new Uint8Array(0);
     },
-    async close() {
-      if (closed) return;
-      closed = true;
-      try { await dev.releaseInterface(iface.interfaceNumber); } catch { /* already gone */ }
-      released();
+    close() {
+      // one promise: a caller that closed the device first waits for this very release to settle
+      return closing ??= (async () => {
+        try { await dev.releaseInterface(iface.interfaceNumber); } catch { /* already gone */ }
+        released();
+      })();
     },
   };
 }
@@ -686,12 +695,17 @@ export async function connectControl(dev: USBDevice, which: 0 | 1, role: Role, c
   } catch (e) {
     // A transfer that never completes (the server is gone) holds the close as well: do not wait
     // for it. Closing the device aborts the transfer and gives the interface back, or the next
-    // attempt (the mods may start again in a moment) finds it claimed by this page.
+    // attempt (the mods may start again in a moment) finds it claimed by this page. The release
+    // that waited then settles before this returns, so nothing races the page's ADB reopen.
     const closed = await Promise.race([
       pipe.close().then(() => true, () => true),
       new Promise<boolean>((r) => setTimeout(() => r(false), opts.closeMs ?? 1500)),
     ]);
-    if (!closed) await dev.close().catch(() => {});
+    if (!closed) {
+      await dev.close().catch(() => {});
+      // the release that waited on the transfer settles now; give it that moment, but no longer
+      await Promise.race([pipe.close().catch(() => {}), new Promise((r) => setTimeout(r, opts.closeMs ?? 1500))]);
+    }
     throw e;
   }
   return link;

@@ -51,7 +51,7 @@ test("a claim another program holds is InterfaceBusy", async () => {
 test("a claim that never gets past the state change says so, and is not InterfaceBusy", async () => {
   const { dev } = fakeDevice(async () => { throw stateChange(); });
   await assert.rejects(openInterface(dev, USB_PROTOCOL.control0, "control 0 interface"),
-    (e: unknown) => e instanceof Error && !(e instanceof InterfaceBusy) && /stayed busy with a USB state change/.test(e.message));
+    (e: unknown) => e instanceof Error && !(e instanceof InterfaceBusy) && /could not be claimed/.test(e.message));
 });
 
 test("a dead link closes the device, so its interface is free for the next attempt", async () => {

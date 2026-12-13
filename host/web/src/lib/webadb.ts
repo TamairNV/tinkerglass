@@ -7,7 +7,7 @@ import { AdbDaemonWebUsbDevice, AdbDaemonWebUsbDeviceManager, type AdbDaemonWebU
 import { ReadableStream } from "@yume-chan/stream-extra";
 import { device as contract, type FirmwareInfo } from "#core/contract.ts";
 import { parseRc, sleep, wrapRc, type Device, type ShellResult } from "#core/device.ts";
-import type { Pipe } from "#core/link.ts";
+import { usbStateBusy, type Pipe } from "#core/link.ts";
 import { connected } from "#core/selinux.ts";
 
 const filters = [{ vendorId: contract.usb.vid }];
@@ -36,16 +36,26 @@ export const HANDSHAKE_MS = 5000;
 
 class HandshakeTimeout extends Error {}
 
+const ADB_CLAIM_TRIES = 10;
+const ADB_CLAIM_MS = 150;
+
 async function claim(d: AdbDaemonWebUsbDevice): Promise<AdbDaemonWebUsbConnection> {
-  try {
-    return await d.connect();
-  } catch (e) {
-    if (e instanceof AdbDaemonWebUsbDevice.DeviceBusyError)
-      throw new Error("The goggles' ADB is in use by another program; close it, then Connect again:\n" +
-        "- DJI Assistant 2 (on a PC) or DJI Fly (on an Android phone)\n" +
-        "- An adb server: run `adb kill-server` (Android Studio and scrcpy start one)\n" +
-        "- Another tab or window with tinkerglass");
-    throw e;
+  for (let i = 0; ; i++) {
+    try {
+      return await d.connect();
+    } catch (e) {
+      // the page's own link side shares this USBDevice, so its close/open can be in flight
+      if (i < ADB_CLAIM_TRIES && usbStateBusy(e)) {
+        await sleep(ADB_CLAIM_MS);
+        continue;
+      }
+      if (e instanceof AdbDaemonWebUsbDevice.DeviceBusyError)
+        throw new Error("The goggles' ADB is in use by another program; close it, then Connect again:\n" +
+          "- DJI Assistant 2 (on a PC) or DJI Fly (on an Android phone)\n" +
+          "- An adb server: run `adb kill-server` (Android Studio and scrcpy start one)\n" +
+          "- Another tab or window with tinkerglass");
+      throw e;
+    }
   }
 }
 

@@ -136,13 +136,15 @@ const tgLog = (f: Fake) => readFileSync(join(f.root, "data/tinkerglass/log/tinke
 
 test("fresh install: phases, staged in the temp folder, the commit the one write, started, healthy; no config written", async () => {
   const f = await goggles();
-  const steps: Step[] = [], detail: { step: Step | undefined; line: string; writing: boolean }[] = [], lines: string[] = [];
+  const steps: Step[] = [], detail: { step: Step | undefined; line: string; writing: boolean }[] = [], lines: string[] = [], written: (Step | undefined)[] = [];
   const res = await install(f.g, await bundle("0.1.0"), { mods: ["background"], bootStart: false }, f.opts({
     log: (s) => lines.push(s), step: (s) => steps.push(s),
     detail: (line, writing) => detail.push({ step: steps.at(-1), line, writing }),
+    written: () => written.push(steps.at(-1)),
   }));
   assert.equal(res.ok, true, res.error);
   assert.deepEqual(steps, ["check", "prepare", "upload", "commit", "start", "health", "finish"]);
+  assert.deepEqual(written, ["commit"], "the write is over before the USB switch and the start");
   const s = await status(f);
   assert.equal(s?.version, "0.1.0");
   assert.equal(s?.session.running, true);

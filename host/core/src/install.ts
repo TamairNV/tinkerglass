@@ -48,6 +48,9 @@ export interface InstallOpts extends SessionOpts {
   /** a running session was stopped (the stock UI is back and must settle before the mods
    *  start again); not called when the session switches to the new version in place */
   stopped?: () => void;
+  /** the commit request returned: neither /vendor nor the boot trigger is being written any more
+   *  (the USB switch, the start and the health check follow, none of them a write) */
+  written?: () => void;
   /** asked right before the install arms boot start (after the health check): false when the
    *  user turned it off meanwhile */
   bootStartWanted?: () => boolean;
@@ -244,6 +247,7 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
     log(error);
     return { ok: false, plan, status: await c.status().catch(() => null), rolledBack: false, error };
   }
+  opts.written?.();
   log(commit.message);
   await c.g.link.journal(`${ram ? "RAM install" : "install"} ${plan.dir} (${plan.mods.map((m) => m.manifest.id).join(",")}) by ${opts.client ?? "host"}`);
 

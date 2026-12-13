@@ -720,6 +720,8 @@ class App {
           reconnected: (n) => { g = n; },
           // the session was stopped (no in-place switch): its stock UI settles from here
           stopped: () => { if (this.progress) this.progress.stoppedAt = Date.now(); },
+          // the commit returned: the warning and tgd's line belong to that step, not the rest
+          written: () => { if (this.progress) this.progress.writing = false; },
           step: (st) => {
             const p = this.progress!;
             p.step = st;

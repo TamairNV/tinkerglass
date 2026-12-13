@@ -119,6 +119,10 @@ export class RequestTimeout extends LinkError {
  *  or the boot trigger is being written now (no power-off then). */
 export type OnProgress = (step: string, writing: boolean) => void;
 
+/** A control interface is claimed by another program (another tab, DJI Assistant, eyepiece-pc):
+ *  a retry cannot help until it lets go, so hosts say so instead of falling back and forth. */
+export class InterfaceBusy extends LinkError {}
+
 /** The answer to a request that ends the session the USB link belongs to (Code.ENDING): tgd runs
  *  after it, the link closes on the way. */
 export interface Done { message: string; ending: boolean }
@@ -608,7 +612,7 @@ async function claim(dev: USBDevice, protocol: number, what: string, released: (
     await dev.claimInterface(iface.interfaceNumber);
   } catch (e) {
     // ADB (an adb server) never holds it: Chrome and adb claim per interface
-    throw new LinkError(`The goggles' ${what} is in use by another program; stop it, then try again:\n` +
+    throw new InterfaceBusy(`The goggles' ${what} is in use by another program; stop it, then try again:\n` +
       "- DJI Assistant 2 (on a PC) or DJI Fly (on an Android phone): close it\n" +
       "- eyepiece-pc streaming to the goggles\n" +
       "- another tab or window with this app\n" +

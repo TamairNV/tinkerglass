@@ -509,13 +509,19 @@ uses that bundle's server over ADB. When `tg` falls back to ADB it uses this tre
 with the NDK and kept while `device/` and `contract/` are unchanged, else the CI bundle's of this
 commit) or `--bundle`/`--pr`.
 
-**The fallback rule.** When the link drops and no operation runs, the web app goes to ADB with
-its own server if the goggles have a granted ADB interface, as after a failed connect. Without
-one it waits for the link: the mods restarting. It moves back to the link once the status says
-the mods run in the tinkerglass USB mode. An operation that runs (install, start, stop)
-reconnects itself in both the web app and `tg`: it tries USB control 0 three times, then falls
-back to ADB. Goggles that stay enforcing (the host's server could not switch SELinux, below) are
-refused at once with the reason, and nothing retries.
+**The fallback rule.** A transport that works is not switched. When the link drops and no
+operation runs, the web app connects again in the default order — the link once, then ADB with
+its own server — and keeps whichever answers; without ADB it keeps looking for the link (the mods
+restarting). Reconnect does the same. An operation that runs (install, start, stop) reconnects
+itself in both the web app and `tg`: it tries USB control 0 three times, then falls back to ADB.
+Goggles that stay enforcing (the host's server could not switch SELinux, below) are refused at
+once with the reason, and nothing retries.
+
+**Two tabs.** Only one of them can have the control link. A second tab's claim names the
+program holding it (another tab counts as one); the tab then stays on ADB and does not retry the
+link, so the two never flip between the transports. Reconnect, after the other tab or program
+lets go, is the way back to the link. The same holds for DJI Assistant, eyepiece-pc, an `adb`
+server or another browser: a busy control interface is never retried every two seconds.
 
 Head tracking is not part of the control link: PC Display's poses travel with its video, on the
 video interface, where they are produced and used.

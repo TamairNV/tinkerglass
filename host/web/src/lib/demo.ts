@@ -118,6 +118,7 @@ export async function demo(name: string) {
     case "crash": connect(); app.status = status({ last_crash: "2026-11-23T08:12:40Z SIGSEGV in dji_glasses; suspect=pcdisplay; breadcrumb init" }, false); app.screen = "overview"; break;
     case "update": connect(); app.status = status({ version: "0.0.9", armed: true, last_boot: "2026-11-22T19:02:11.000Z bypassed: BACK at power-on" }); app.screen = "overview"; break;
     case "error": connect(); app.status = status(); app.screen = "overview"; app.error = "The mods started, but stopped before their final check (most likely pcdisplay). The previous version is back."; break;
+    case "link-busy": connect(); app.status = status(); app.screen = "overview"; app.linkBusy = "The goggles' control 0 interface is in use by another program"; break;
     case "busy": app.error = "The goggles' ADB is in use by another program; close it, then Connect again:\n" +
       "- An adb server: run `adb kill-server` (Android Studio and scrcpy start one)\n- Another tab or window with tinkerglass"; break;
     case "disconnected": app.disconnected = true; break;

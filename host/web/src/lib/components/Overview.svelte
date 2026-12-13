@@ -92,6 +92,12 @@
         {/if}
       </div>
     </div>
+    {#if app.linkBusy}
+      <div class="note warn">
+        <Icon name="alert" />
+        <span>The goggles' USB control link is held by another program, so this page uses ADB. Close it (another tab or window with this app, DJI Assistant, eyepiece-pc), then <button class="link" onclick={app.reconnect} disabled={!!app.busy}>Reconnect</button>.</span>
+      </div>
+    {/if}
     {#if app.finalCheck && app.progress}<Working slim />{/if}
     <div class="chips">
       <span class="chip" class:warn={!fwOk}><Icon name={fwOk ? "check" : "alert"} size={15} /> Firmware {app.fw?.version ?? "unknown"}{fwOk ? "" : " · untested"}</span>

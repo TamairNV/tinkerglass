@@ -9,8 +9,8 @@
 // the mods run. What the link cannot do (start stopped mods, move between a RAM try and /vendor,
 // update a tinkerglass whose session cannot switch in place) closes the link, connects ADB and
 // goes back to the link afterwards. Never both at once: ya-webadb takes the whole USB device.
-// When the link drops or stops answering, the page falls back to ADB by itself (as a failed
-// connect does), and moves back to the link once the mods run again (`backToLink`).
+// A working transport is never switched. On a failure the page connects again in the default
+// order — the link once, then ADB — and keeps whatever answers; Reconnect does the same.
 import { asset } from "$app/paths";
 import { bootStartState, type BootStartState } from "#core/bootstart.ts";
 import { readBundle, sha256Hex, type Bundle } from "#core/bundle.ts";
@@ -21,7 +21,7 @@ import { canSwitch, enterUsbMode, install, maybeEnterUsbMode, reloadSession, set
 import { StaysEnforcing } from "#core/selinux.ts";
 import { connectAdb, serverOf } from "#core/adblink.ts";
 import { LinkGoggles, dataPath } from "#core/goggles.ts";
-import { OutdatedGoggles, Role, Topic, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
+import { InterfaceBusy, OutdatedGoggles, Role, Topic, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
 import { isCore } from "#core/mod/manifest.ts";
 import { defaultSelection, downgradeFor, updateFor, type Update } from "#core/plan.ts";
 import { isRunning } from "#core/session.ts";
@@ -79,6 +79,9 @@ class App {
   error = $state<string | null>(null);
   /** set when WebUSB cannot claim the DUML interface (Connect shows the combined driver/udev help box) */
   claimError = $state<string | null>(null);
+  /** the control link is held by another program (another tab, DJI Assistant, eyepiece-pc):
+   *  this page uses ADB and does not try the link again until Reconnect */
+  linkBusy = $state<string | null>(null);
   busy = $state<string | null>(null);
   /** the mod that was saved last: its card shows "Saved" in place of "Auto-saves" for a moment
    *  (the pill keeps its width, so nothing moves) */
@@ -179,7 +182,10 @@ class App {
           await this.openLink(this.usb);
           this.log("the control link is back");
           return this.g!;
-        } catch { await sleep(1000); }
+        } catch (e) {
+          if (e instanceof InterfaceBusy) { this.linkBusy = e.message; break; }
+          await sleep(1000);
+        }
       }
     }
     await this.closeLink();
@@ -263,6 +269,19 @@ class App {
       a.interfaceClass === USB_CLASS && a.interfaceSubclass === USB_SUBCLASS && a.interfaceProtocol === USB_PROTOCOL.control0))));
   }
 
+  /** ADB again after a link attempt closed it: the link is held by another program, so this page
+   *  stays on ADB until the user clicks Reconnect (which clears `linkBusy`). */
+  private async backOnAdb(): Promise<void> {
+    if (this.dev) return;
+    try {
+      if (!(await grantedAdbDevice().catch(() => undefined))) return;
+      this.adopt(await WebAdbDevice.connect(false, this.usb ?? undefined));
+      this.status = await this.adbStatus(this.dev!);
+    } catch (e) {
+      this.log(`ADB: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   /** Hello on control 0, then the status and settings events. Throws when nothing answers
    *  (the mods are not running). ADB is let go first: one transport at a time. */
   private async openLink(d: USBDevice) {
@@ -280,6 +299,7 @@ class App {
     this.g = new LinkGoggles(link, "usb");
     link.onEvent((e) => this.onLinkEvent(link, e));
     await link.subscribe([Topic.STATUS, Topic.CONFIG]);
+    this.linkBusy = null;
     this.log(`control link: tinkerglass ${link.welcome?.version ?? "?"} on control 0`);
   }
 
@@ -293,9 +313,10 @@ class App {
   }
 
   /** The link ended: the session stopped (or is restarting). An operation that runs reconnects
-   *  itself (`relink`). Otherwise the page falls back to ADB with its own server, as a failed
-   *  connect does, and moves back to the link once the mods run again; without ADB it looks for
-   *  a new session every two seconds. */
+   *  itself (`relink`). Otherwise the page connects again in the default order — the link once,
+   *  then ADB (which reads the status also when nothing runs); the transport that answers is
+   *  kept, a working one is never switched. Without either it looks for a new session every
+   *  two seconds. */
   private linkGone() {
     void this.closeLink();
     if (this.busy) return;
@@ -308,18 +329,11 @@ class App {
     const disconnected = this.disconnected;
     const next = transportAfterLoss({ adbGranted: !!(await grantedAdbDevice().catch(() => undefined)), disconnected });
     if (this.link || this.dev || this.busy) return;
-    if (next === "adb") {
-      try {
-        if (!this.dev) this.adopt(await WebAdbDevice.connect(false, this.usb ?? undefined));
-        this.status = await this.adbStatus(this.dev!);
-        this.log("the control link went: using ADB until the mods run again");
-        return;
-      } catch (e) {
-        if (e instanceof StaysEnforcing) return;
-        this.log(`ADB: ${e instanceof Error ? e.message : String(e)}`);
-      }
-    }
-    if (next !== "none") void this.findLink();
+    if (next === "none") return;
+    this.log("the control link went: connecting again (the link first, else ADB)");
+    // the default order: the link once, then ADB; restore() does exactly that
+    await this.restore();
+    if (!this.link && !this.dev && !this.disconnected && this.usb) void this.findLink();
   }
 
   private async closeLink() {
@@ -387,7 +401,7 @@ class App {
   private finding = false;
   private linkTries = 0;
   private async findLink() {
-    if (this.finding) return;
+    if (this.finding || this.linkBusy) return;
     this.finding = true;
     try {
       while (!this.link && this.usb && !this.disconnected) {
@@ -399,6 +413,12 @@ class App {
             break;
           } catch (e) {
             await this.closeLink();
+            // the interface is held by another program: a retry cannot help, stay on ADB
+            if (e instanceof InterfaceBusy) {
+              this.linkBusy = e.message;
+              this.log(`control link: ${e.message}; staying on ADB`);
+              break;
+            }
             // once: the log must say why the app is left without a way to the goggles
             if (this.linkTries++ === 0) this.log(`control link: ${e instanceof Error ? e.message : String(e)}; retrying while nothing else uses USB`);
           }
@@ -409,6 +429,7 @@ class App {
       this.finding = false;
       if (!this.link) this.linkTries = 0;    // the next episode logs its first failure again
     }
+    if (this.linkBusy) await this.backOnAdb();
   }
 
   /** ADB for one operation. With the link in use, the link is closed first and ADB connected
@@ -432,6 +453,7 @@ class App {
    *  mods running, a control interface granted, and nothing that keeps ADB (an install that
    *  speaks an older protocol). */
   private async backToLink(say: boolean) {
+    if (this.linkBusy) return;
     const s = this.status;
     if (!this.dev || !this.usb || !linkCanTakeOver({ running: !!s?.session.running, usbActive: !!s?.usb.active, outdated: !!this.outdated })) return;
     if (await this.tinkerglassDevice()) await this.releaseAdb();
@@ -447,6 +469,12 @@ class App {
       this.status = await this.g!.status();
     } catch (e) {
       await this.closeLink();
+      if (e instanceof InterfaceBusy) {
+        this.linkBusy = e.message;
+        this.log(`control link: ${e.message}; staying on ADB`);
+        await this.backOnAdb();
+        return;
+      }
       this.log(`control link: ${e instanceof Error ? e.message : String(e)}; retrying while the page is open`);
       if (this.status) this.status = { ...this.status, session: { running: false, info: null, health: null } };
       void this.findLink();
@@ -456,6 +484,7 @@ class App {
   /** Connect: the control link when the goggles are in the tinkerglass mode and the mods run;
    *  else a granted ADB device, else enable ADB over DUML first. */
   connect = () => this.guard("Connecting", async () => {
+    this.linkBusy = null;
     this.disconnected = false;
     this.lost = false;
     this.screen = "connecting";
@@ -493,6 +522,7 @@ class App {
 
   /** Second click after enabling (some systems need a fresh permission). */
   pickDevice = () => this.guard("Connecting", async () => {
+    this.linkBusy = null;
     this.dev = await WebAdbDevice.connect(true);
     this.needClick = false;
     this.screen = "connecting";
@@ -510,6 +540,7 @@ class App {
     } catch (e) {
       // also a link without a status: left open, its interfaces stay claimed and the next
       // Connect hangs on them
+      if (e instanceof InterfaceBusy) this.linkBusy = e.message;
       this.log(`control link: ${e instanceof Error ? e.message : String(e)}; using ADB`);
       await this.closeLink();
       return false;
@@ -596,9 +627,6 @@ class App {
     try {
       await ask();
       this.healthFails = 0;
-      // on ADB while the mods run in the tinkerglass mode (started from the goggles' menu, at
-      // power-on): the link takes over
-      if (this.dev && !this.busy) await this.backToLink(false);
       return;
     } catch { /* counted below */ }
     if (++this.healthFails < 2) return;
@@ -659,7 +687,8 @@ class App {
           this.healthFails = 0;
           this.log("the control link is back");
           return;
-        } catch { /* the mods are not running: ADB reads the status */
+        } catch (e) { /* the mods are not running: ADB reads the status */
+          if (e instanceof InterfaceBusy) this.linkBusy = e.message;
           await this.closeLink();
         }
       }
@@ -678,8 +707,8 @@ class App {
     }
   }
 
-  /** The Reconnect button after a lost connection. */
-  reconnect = () => this.guard("Reconnecting", () => this.restore());
+  /** The Reconnect button after a lost connection (and after another program held the link). */
+  reconnect = () => this.guard("Reconnecting", async () => { this.linkBusy = null; await this.restore(); });
 
   /** Bytes an install of `mods` uploads (for the time estimate before the upload starts). */
   private uploadBytes(bundle: Bundle, mods: string[]): number {
@@ -923,6 +952,7 @@ class App {
    *  afterwards. A PC Display stream from this page ends with the connection. */
   disconnect = async () => {
     this.disconnected = true;
+    this.linkBusy = null;
     clearInterval(this.healthTimer);
     this.healthTimer = undefined;
     this.healthFails = 0;

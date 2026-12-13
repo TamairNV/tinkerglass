@@ -59,8 +59,10 @@ int selinux_permissive(const char *comp, const char *who) {
 
 /* 1 enforcing, 0 permissive, -1 unknown: what the kernel uses now. Right after the write above it
  * can still read 1 for a moment (seen on hardware: the write goes around the CPU's cached copy),
- * so a caller that needs permissive looks again for a few seconds. Host builds read the fake
- * /dev/mem's enforce byte instead (there is no kernel to ask). */
+ * so a caller that needs permissive looks again for a few seconds. Under enforcing the goggles deny
+ * the read itself (EACCES), so a stock boot answers -1: a caller that needs permissive must switch
+ * on anything but 0. Host builds read the fake /dev/mem's enforce byte instead (there is no kernel
+ * to ask). */
 int selinux_enforcing(void) {
 #ifdef TG_HOST
     static const uint32_t addrs[] = TG_SELINUX_STATE, sigs[] = TG_SELINUX_SIGNATURE;
@@ -77,6 +79,9 @@ int selinux_enforcing(void) {
             if (word == sigs[s]) r = b[TG_SELINUX_ENFORCE_OFFSET] != 0;
     }
     close(fd);
+    /* TG_TEST_SELINUX_DENIED: as on the goggles under enforcing, where the read is denied, so the
+     * mode cannot be told while the store still says enforcing. */
+    if (getenv("TG_TEST_SELINUX_DENIED") && r == 1) r = -1;
     return r;
 #else
     char v[8] = "";

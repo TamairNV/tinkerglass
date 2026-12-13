@@ -10,7 +10,7 @@ import { copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSyn
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
-import { buildHostLink, buildHostTgd } from "../../../runtime/tgd/test/hostbuild.ts";
+import { buildHostLink, buildHostTgd, fakeMem, MEM_B } from "../../../runtime/tgd/test/hostbuild.ts";
 import { BootMode, ClientMessage, Code, ControlLink, FILE_CHUNK, FRAME_HEADER, FrameReader, LinkError, PROTOCOL, PowerAction, SessionMode, Role, ServerMessage, Topic, frame, settings, type LinkEvent, type Pipe } from "../../../../host/core/src/link.ts";
 import { LinkGoggles } from "../../../../host/core/src/goggles.ts";
 import { readyLine, socketPipe } from "../../../../host/cli/src/adb.ts";
@@ -18,7 +18,7 @@ import { connect as netConnect } from "node:net";
 import { randomBytes } from "node:crypto";
 import { killAll, tmpDir } from "../../../../host/leftovers.ts";
 import { fromLink, isHealthy } from "../../../../host/core/src/tgd.ts";
-import { device } from "../../../../host/core/src/contract.ts";
+import { device, firmware } from "../../../../host/core/src/contract.ts";
 
 const { after, before, describe, test } = linuxC;
 
@@ -83,6 +83,7 @@ function makeRoot(): Root {
   const run = join(dir, "data/tinkerglass/run");
   for (const d of ["menu", "link", "demo", "quick"]) mkdirSync(join(run, d), { recursive: true });
   mkdirSync(join(dir, "data/tinkerglass/log"), { recursive: true });
+  fakeMem(dir, { [MEM_B]: 0x01000000 });   // a permissive kernel: the mode reads 0
   for (const f of ["tgc0", "tgc1"]) {
     mkdirSync(join(dir, "dev/usb-ffs", f), { recursive: true });
     for (const ep of ["ep1", "ep2"]) execFileSync("mkfifo", [join(dir, "dev/usb-ffs", f, ep)]);
@@ -591,6 +592,7 @@ function oldRoot(version: "0.1.1" | "0.3.0"): Root {
     "preload lib/loader.so", "mod core.menu 1.0.0 core", "mod background 1.0.0 mod", "dir background", "boot_rc boot.rc", ""].join("\n"));
   writeFileSync(join(ver, "settings"), "tinkerglass-settings 1\nmod\tbackground\tBackground\nstring\tbackground\timage\tnone\tImage\n");
   symlinkSync(name, join(dir, "vendor/tinkerglass/current"));
+  fakeMem(dir, { [MEM_B]: 0x01000000 });   // permissive, as a host session left it
   for (const d of ["state", "run", "config", "log"]) mkdirSync(join(old, d), { recursive: true });
   writeFileSync(join(old, "state/armed"), "armed\n");
   writeFileSync(join(old, "state/attempts"), "1\n");
@@ -645,6 +647,18 @@ describe("core.link --socket (the host's server over ADB)", { timeout: 60_000 },
     const lines = linkLines(r).filter((l) => !/ wrote \//.test(l));   // the write request's own line
     assert.equal(lines.length, 1, lines.join("\n"));
     assert.match(lines[0], /adb: hello from "tg test" \(role 3, protocol \d+\)$/);
+  });
+
+  test("a stock boot whose mode cannot be read is switched before it serves", async () => {
+    const r = makeRoot();
+    fakeMem(r.dir, { [MEM_B]: 0x01000100 });   // a stock boot: enforcing
+    const enforce = () => readFileSync(join(r.dir, "dev/mem"))[MEM_B + firmware.selinux_enforce_offset];
+    assert.equal(enforce(), 1);
+    const { link: l } = await serverLink(r, LINK, { TG_TEST_SELINUX_DENIED: "1" });
+    await l.hello(Role.CLI, "tg test", 4000);
+    assert.equal(enforce(), 0, "permissive before it served");
+    assert.match(linkLines(r).join("\n"), /adb: SELinux permissive \(selinux_state at /);
+    await l.close();
   });
 
   test("one client: a second is refused; the server ends when its client leaves, with the shell still open", async () => {

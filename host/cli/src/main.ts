@@ -114,7 +114,7 @@ function wrap(text: string, width: number): string[] {
 function help(out: Out) {
   const lines = [
     "tg — tinkerglass CLI (Node >= 24). Add --json to any command for machine output.",
-    "Device commands use the system adb; --serial=S picks a device.",
+    "Device commands use USB control 0 first, falling back to ADB; --adb forces ADB and --serial=S picks an ADB device.",
     "",
   ];
   const listed = Object.entries(commands).filter(([, c]) => !c.hidden);

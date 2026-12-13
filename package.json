@@ -47,6 +47,7 @@
     "semver": "^7.7.2"
   },
   "optionalDependencies": {
+    "koffi": "^3.5.0",
     "usb": "^2.19.2"
   }
 }

@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readBundle, type Bundle } from "../../core/src/bundle.ts";
-import { device, devPath, firmware, INTERACTIVE_SHELL, type FirmwareInfo } from "../../core/src/contract.ts";
+import { device, devPath, firmware, firmwareFromBuild, firmwareInfo, INTERACTIVE_SHELL, type FirmwareInfo } from "../../core/src/contract.ts";
 import { shq, sleep, type Device } from "../../core/src/device.ts";
 import { fromLink, isHealthy, suspect, type TgdStatus } from "../../core/src/tgd.ts";
 import { connectAdb, serverOf, type Server } from "../../core/src/adblink.ts";
@@ -32,6 +32,7 @@ import { serveNetwork, stopServing } from "./serve.ts";
 import { installedNetwork, NETWORK_USAGE, networkChanges, networkJson, networkText } from "./network.ts";
 import { toConfig } from "../../../mods/network/web/settings.ts";
 import { explainUnopenable, windowsDrivers } from "./winusb.ts";
+import { connectCliUsb, openCliGoggles } from "./usblink.ts";
 import { enablePlan } from "../../core/src/duml.ts";
 
 /** `--serial S` (with a space) parses as a bare flag and a positional: refused, or the command would act on
@@ -95,25 +96,47 @@ async function adbGoggles(a: Args, dev: AdbDevice): Promise<LinkGoggles> {
   return new LinkGoggles(await connectAdb(dev, server, Role.CLI, `tg ${version}`), "adb");
 }
 
-/** Every device command: the goggles over ADB with the host's server, and how to get them back
- *  after the link went (a USB switch, a stop of a session the link belongs to). */
-async function linked(a: Args): Promise<{ dev: AdbDevice; g: LinkGoggles; reconnect: () => Promise<LinkGoggles> }> {
-  const dev = await connectDevice(serial(a));
-  const g = await adbGoggles(a, dev);
-  const reconnect = async () => adbGoggles(a, await connectDevice(serial(a)));
-  return { dev, g, reconnect };
+/** Every device command: USB control 0 first (leaving control 1 for PC apps), falling back to ADB
+ *  with the host's own server (same rule as the web app). `--adb` or `--serial=S` forces ADB. */
+async function linked(a: Args, opts?: { forceAdb?: boolean }): Promise<{
+  g: LinkGoggles;
+  reconnect: () => Promise<LinkGoggles>;
+  firmware: (s: TgdStatus | null) => FirmwareInfo;
+  dev: () => AdbDevice | null;
+}> {
+  const forceAdb = !!opts?.forceAdb || shows(a, "adb") || serial(a) !== undefined;
+  let lastDev: AdbDevice | null = null;
+  const { g, reconnect } = await openCliGoggles({
+    forceAdb,
+    tryUsb: async () => {
+      const link = await connectCliUsb("tg");
+      return link ? new LinkGoggles(link, "usb") : null;
+    },
+    connectAdb: async () => {
+      const dev = await connectDevice(serial(a));
+      lastDev = dev;
+      return adbGoggles(a, dev);
+    },
+  });
+  const fw = (s: TgdStatus | null): FirmwareInfo =>
+    lastDev ? deviceFirmware(lastDev) : firmwareInfo(firmwareFromBuild(s?.build?.current ?? ""));
+  return { g, reconnect, firmware: fw, dev: () => lastDev };
 }
 
 /** Run with the goggles linked; the link closes afterwards (also the one a reconnect made). */
-async function withGoggles<T>(a: Args, run: (l: { dev: AdbDevice; g: LinkGoggles; o: (out: Out) => SessionOpts & { log: (s: string) => void } }) => Promise<T>): Promise<T> {
-  const { dev, g, reconnect } = await linked(a);
+async function withGoggles<T>(
+  a: Args,
+  run: (l: { g: LinkGoggles; firmware: (s: TgdStatus | null) => FirmwareInfo; o: (out: Out) => SessionOpts & { log: (s: string) => void } }) => Promise<T>,
+  opts?: { forceAdb?: boolean },
+): Promise<T> {
+  const { g, reconnect, firmware: fw } = await linked(a, opts);
   let live = g;
   const o = (out: Out) => ({
     log: progress(a, out), reconnect,
     reconnected: (n: LinkGoggles) => { live = n; },
     detail: a.flags.has("verbose") ? (line: string, writing: boolean) => progress(a, out)(`  ${writing ? "[writing] " : ""}${line}`) : undefined,
   });
-  try { return await run({ dev, g, o }); } finally { await live.link.close().catch(() => {}); if (live !== g) await g.link.close().catch(() => {}); }
+  try { return await run({ g, firmware: fw, o }); } finally { await live.link.close().catch(() => {}); if (live !== g) await g.link.close().catch(() => {}); }
 }
 
 /** A command that reads through the control protocol: with --pr=<n>, that pull request's server. */
@@ -155,15 +178,12 @@ const png = (w: number, h: number, rgba: Uint8Array) => Buffer.from(encodePng(w,
 
 register("status", {
   summary: "what is installed and running on the goggles",
-  usage: "tg status [--serial=S] [--bundle=zip|--pr=<n>]",
-  run: reading(async (a, out) => {
-    const g = await adbGoggles(a, await connectDevice(serial(a)));
-    try {
-      const s = await g.status();
-      out(describe(s), { ok: true, installed: !!s, status: s, suspect: suspect(s) });
-    } finally { await g.link.close(); }
+  usage: "tg status [--adb] [--serial=S] [--bundle=zip|--pr=<n>]",
+  run: reading(async (a, out) => withGoggles(a, async ({ g }) => {
+    const s = await g.status();
+    out(describe(s), { ok: true, installed: !!s, status: s, suspect: suspect(s) });
     return 0;
-  }),
+  }, { forceAdb: a.flags.has("pr") || a.flags.has("bundle") })),
 });
 
 /** --since: "90s", "5m", "2h", "session" (the running session's UI start) or a date → epoch ms */
@@ -227,12 +247,12 @@ register("logs", {
   summary: "the goggles' tinkerglass log (-f: follow; --mod=<id>: one module; --since=90s|5m|session|<date>; --grep=<regex>; --all: one timeline with the PC Display and Screen Cast bridge (B) and kernel (K) logs, in wall time; --bridge: PC Display bridge log alone; --report=file.json: every log, whole, as the app's report)",
   usage: "tg logs [-f|--follow] [--mod=<id>] [--lines=N] [--since=90s|5m|session|<date>] [--grep=<regex>] [--all] [--bridge] [--report=file.json] [--bundle=zip|--pr=<n>]",
   run: reading(async (a, out) => {
-    const { dev, g } = await linked(a);
+    const { dev, g, firmware: fw } = await linked(a, { forceAdb: a.flags.has("all") || a.flags.has("pr") || a.flags.has("bundle") });
     try {
     if (a.flags.has("report")) {
       const file = flagStr(a, "report") ?? `tinkerglass-report-${Date.now()}.json`;
       const s = await g.status().catch(() => null);
-      const r = await collectReport(g, { client: "tg", platform: `${process.platform} ${process.arch}, node ${process.version}`, firmware: deviceFirmware(dev).version, status: s });
+      const r = await collectReport(g, { client: "tg", platform: `${process.platform} ${process.arch}, node ${process.version}`, firmware: fw(s).version, status: s });
       writeFileSync(file, JSON.stringify(r, null, 2) + "\n");
       out(`${file}: ${Object.keys(r.logs).join(", ")}`, { ok: true, file });
       return 0;
@@ -249,7 +269,7 @@ register("logs", {
       const keep = (l: string) => !!l && (!mod || l.includes(` ${mod}[`)) && (!grep || grep.test(l)) &&
         (since === null || Date.parse(l.slice(0, 24)) >= since);
       if (a.flags.has("all")) {
-        const all = (await timeline(dev, g, lines)).map((x) => x.line).filter(keep);
+        const all = (await timeline(dev()!, g, lines)).map((x) => x.line).filter(keep);
         out(all.join("\n"), { ok: true, lines: all });
         return 0;
       }
@@ -285,10 +305,10 @@ async function installCmd(a: Args, out: Out, target: "vendor" | "ram"): Promise<
   const pr = flagStr(a, "pr");
   if (pr !== undefined) return withPrBundle(a, out, pr, () => installCmd(a, out, target));
   const bundle = await loadBundle(a, out);
-  return withGoggles(a, async ({ dev, g, o }) => {
-  const fw = deviceFirmware(dev);
-  if (fw.status !== "supported") out(`warning: firmware ${fw.version ?? "unknown"} is ${fw.status}; only ${fw.latest} is supported`);
+  return withGoggles(a, async ({ g, firmware: fwOf, o }) => {
   const cur = await g.status();
+  const fw = fwOf(cur);
+  if (fw.status !== "supported") out(`warning: firmware ${fw.version ?? "unknown"} is ${fw.status}; only ${fw.latest} is supported`);
   const listed = flagStr(a, "mods")?.split(",").filter(Boolean);
   const pushed = a.pos.filter((p) => !p.startsWith("-"));
   const installed = (cur?.mods ?? []).filter((m) => m.kind !== "core").map((m) => m.id);

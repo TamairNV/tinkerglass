@@ -496,21 +496,23 @@ build. Both the session's domain and the ADB shell may read the log (measured).
 
 What stays ADB's shell: pushing and starting the host's own server, and the developer tools
 (the root terminal, `tg dev shell`, the remote screen, `tg dev key`). Everything that changes
-state is a request (below). The web app holds one transport at a time (ya-webadb takes the whole
-USB device). It uses the link when the mods run in the tinkerglass USB mode, and ADB with its
-own server otherwise and in developer mode. `tg` always uses ADB (on Windows, libusb would open
-every interface of the goggles, the control interfaces too): every command goes through its
-server, so it needs this tree's server (built with the NDK and kept while `device/` and
-`contract/` are unchanged, else the CI bundle's of this commit) or `--bundle`/`--pr`.
+state is a request (below). Both the web app and `tg` use the same transport rule: try USB
+control 0 first (leaving control 1 free for PC apps such as `eyepiece-pc`), and fall back to ADB
+with the host's own server otherwise. The web app holds one transport at a time (ya-webadb takes
+the whole USB device) and stays on ADB in developer mode. `tg` opens control 0 per interface
+(`node-usb` on Linux/macOS; `koffi` + `winusb.dll` by `DeviceInterfaceGUID` on Windows, avoiding
+libusb's whole-device open); `--adb` or `--serial=S` forces ADB, and `--pr`/`--bundle` on read
+commands uses that bundle's server over ADB. When `tg` falls back to ADB it uses this tree's
+server (built with the NDK and kept while `device/` and `contract/` are unchanged, else the CI
+bundle's of this commit) or `--bundle`/`--pr`.
 
 **The fallback rule.** When the link drops and no operation runs, the web app goes to ADB with
 its own server if the goggles have a granted ADB interface (or in developer mode), as after a
 failed connect. Without one it waits for the link: the mods restarting. It moves back to the
 link once the status says the mods run in the tinkerglass USB mode. An operation that runs
-(install, start, stop) reconnects itself: it tries the USB link three times, then ADB.
-`tg` is on ADB to begin with, so the rule does not apply there. Goggles that stay enforcing
-(the host's server could not switch SELinux, below) are refused at once with the reason, and
-nothing retries.
+(install, start, stop) reconnects itself in both the web app and `tg`: it tries USB control 0
+three times, then falls back to ADB. Goggles that stay enforcing (the host's server could not
+switch SELinux, below) are refused at once with the reason, and nothing retries.
 
 Head tracking is not part of the control link: PC Display's poses travel with its video, on the
 video interface, where they are produced and used.

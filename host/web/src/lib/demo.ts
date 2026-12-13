@@ -85,6 +85,14 @@ export async function demo(name: string) {
       app.progress = t;
       break;
     }
+    case "writing": {
+      connect(); app.screen = "working"; app.busy = "Installing"; app.op = { kind: "install", title: "Installing tinkerglass" };
+      const t = timeline(["check", "prepare", "upload", "commit", "start", "health"], now - 12000, { totalHint: 420_000 });
+      t.step = "commit"; t.stepAt = now - 2000; t.upload = { done: 420_000, total: 420_000, firstAt: now - 9000, firstDone: 0 };
+      t.writing = true; t.detail = "tgd: writing /vendor/tinkerglass/current"; t.detailAt = now;
+      app.progress = t;
+      break;
+    }
     case "health": {
       connect(); app.screen = "working"; app.busy = "Updating"; app.op = { kind: "update", title: "Updating to 0.2.0" };
       const t = timeline(["check", "prepare", "upload", "commit", "start", "health"], now - 16000, { stoppedAt: now - 12000 });

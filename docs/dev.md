@@ -91,7 +91,7 @@ old top-level names (`tg build`, `tg push`, …) still work but are no longer li
 
 - Your own checkout: `./tg web` (one command), then Connect and "Just try it" in the browser,
   or `./tg dev push` from the CLI. Without goggles, `/app/?demo=<screen>` on the dev server shows
-  each screen with made-up state (`install`, `upload`, `settle`, `health`, `final`, `overview`,
+  each screen with made-up state (`install`, `upload`, `writing`, `settle`, `health`, `final`, `overview`,
   `boot-on`, `boot-paused`, `crash`, `update`, `error`, `fwdialog`, `connecting`,
   `needclick`, `disconnected`, `cast`, `network`, `network-join`). The last three show Screen Cast
   playing a recorded liveview and the Network panel (a default hotspot, or join for `network-join`).

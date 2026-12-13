@@ -24,6 +24,8 @@
   const left = $derived(formatRemaining(est?.remainingS ?? null));
   const R = 52, C = 2 * Math.PI * R;
   let showLog = $state(false);
+  /** the write warning sits in the line that is always there: the card keeps its height */
+  const WRITE_WARN = "Do not unplug them or switch them off until this step ends.";
   const verb = $derived(({ try: "Trying", update: "Updating", downgrade: "Downgrading", install: "Installing", restart: "Restarting", save: "Applying" } as const)[app.op?.kind ?? "install"]);
 
   // a press on a control this operation disabled (app.nudges): the progress and its time left
@@ -67,10 +69,16 @@
       <div class="stack tight">
         <span class="eyebrow">{verb}</span>
         <h2>{app.op?.title ?? app.busy ?? "Working"}…</h2>
-        {#if !compact}<p class="muted small">Keep the goggles plugged in. Their screen goes dark for a moment while the menu restarts.</p>{/if}
+        {#if !compact}
+          <!-- the one dangerous write, in the line the caution always has: nothing appears to
+               push the steps down (the compact card has no such line, so it gets a note) -->
+          <p class="small caution" class:warn={est.writing} role={est.writing ? "status" : undefined}>
+            {#if est.writing}<strong>Writing to the goggles now.</strong> {WRITE_WARN}{:else}<span class="muted">Keep the goggles plugged in. Their screen goes dark for a moment while the menu restarts.</span>{/if}
+          </p>
+        {/if}
       </div>
-      {#if est.writing}
-        <p class="note warn small" role="status"><strong>Writing to the goggles now.</strong> Do not unplug them or switch them off until this step ends.</p>
+      {#if est.writing && compact}
+        <p class="note warn small" role="status"><strong>Writing to the goggles now.</strong> {WRITE_WARN}</p>
       {/if}
       {#if est.slow}
         <p class="note small" role="status">{est.slow}. It goes on by itself; the details below say what the goggles do.</p>
@@ -124,6 +132,8 @@
   .left { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .side { display: grid; gap: 18px; min-width: 0; }
   .tight { gap: 6px; }
+  /* inline: the caution line changes its words and colour, never the layout */
+  .caution.warn { color: var(--warn); }
   .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; min-width: 0; }
   .steps li { display: flex; gap: 12px; align-items: flex-start; padding: 6px 0; color: var(--muted); position: relative; min-width: 0; }
   /* the line between the marks */

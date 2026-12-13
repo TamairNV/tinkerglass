@@ -14,7 +14,7 @@
   let { children } = $props();
 
   onMount(() => {
-    updates.idle = () => !app.dev && !app.busy;   // nothing connected, nothing running: a switch costs nothing
+    updates.idle = () => !app.g && !app.busy;   // nothing connected, nothing running: a switch costs nothing
     void updates.start();
   });
   // phones: the firmware warning stays on screen, its explanation opens on a tap

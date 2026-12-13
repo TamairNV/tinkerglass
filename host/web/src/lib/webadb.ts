@@ -1,6 +1,6 @@
-// The goggles over WebUSB: ya-webadb for ADB, implementing the host core's
-// Device interface. Also exposes the raw Adb for mod panels (PTY) and the USBDevice (the
-// control link and the video interface, claimed per interface next to ADB's).
+// The goggles over WebUSB: ya-webadb for ADB, implementing the host core's Device interface
+// (only used to push/start the host's own control server when the USB control link is absent).
+// Also exposes the underlying USBDevice for the control link and video interface.
 import { Adb, AdbDaemonTransport } from "@yume-chan/adb";
 import AdbWebCredentialStore from "@yume-chan/adb-credential-web";
 import { AdbDaemonWebUsbDevice, AdbDaemonWebUsbDeviceManager, type AdbDaemonWebUsbConnection } from "@yume-chan/adb-daemon-webusb";

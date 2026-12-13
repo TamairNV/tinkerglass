@@ -40,7 +40,7 @@
     </div>
   {/if}
 
-  {#if !webusb && !app.dev}
+  {#if !webusb && !app.g}
     <div class="stack unsupported">
       <span class="ico bad"><Icon name="unlink" size={24} /></span>
       {#if ios}

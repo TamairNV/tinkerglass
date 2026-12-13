@@ -460,7 +460,7 @@ the tags fetched and fails without them, locally it skips with a note.
 
 | Request | What it does |
 |---|---|
-| `status` | the build, the apps, and tgd's own status (`TgdStatus`, with the session's mode and health in `session.info`): core.link links tgd's `state.c` and fills it with the same function `tgd status` prints as JSON for ADB. Typed throughout: `run/session` and the loader's `run/health` as `SessionInfo` and `LoaderHealth` (the JSON keeps their lines, printed from the same struct), a mod's kind and the session's mode as enums; text where it is meant for people (the last boot and crash) or is another program's word (init's state of the stock UI) |
+| `status` | the build, the apps, and tgd's own status (`TgdStatus`, with the session's mode and health in `session.info`): core.link links tgd's `state.c` and fills it with the same function `tgd status` prints as text. Typed throughout: `run/session` and the loader's `run/health` as `SessionInfo` and `LoaderHealth`, a mod's kind and the session's mode as enums; text where it is meant for people (the last boot and crash) or is another program's word (init's state of the stock UI) |
 | `get_config` / `set_config` | a mod's settings, through the one writer (below); with `apply`, a change that is not live reloads the UI |
 | `read_file` / `write_file` | any file the session may read; writes anywhere but `/system` and `/vendor`, whole files only (next to it, renamed at the end) — nothing is restricted beyond what prevents an accident: ADB is root anyway |
 | `get_schema` | one mod's settings as the schema has them (type, label, choices, range, default, live): enough to show them without its `mod.json` (eyepiece-pc does) |
@@ -471,6 +471,7 @@ the tags fetched and fails without them, locally it skips with a note.
 | `start`, `stop`, `boot`, `rollback`, `uninstall`, `leave_ram`, `usb`, `journal` | `tgd start`, `stop`, `arm`/`disarm`/`safe`, `rollback`, `uninstall [--purge]`, `leave-ram`, `usb on|off|switch`, `journal` (below) |
 | `new_stage`, `commit`, `settle`, `revert`, `switch_version` | the install: a stage in the temp folder, the stage's own `tgd commit`, `tgd settle`/`revert` with the receipt's id, and `run/switch.req` for a running session |
 | `legacy`, `remove_legacy` | natartos found on the goggles, and its removal (the stage's `tgd natartos remove`) |
+| `shell_exec`, `shell_open`/`input`/`resize`/`close` | root shell for developer tools (one-shot commands and an interactive PTY, streaming output in `ShellData` events): used by the web root terminal, remote screen, file pull, `tg dev shell`/`snap`/`key`/`open`, `tg ui`, `tg logs --all` and `tg screencast --serve`/`--stop` |
 
 A client may `Subscribe` to events: `status` (the session's run files or tgd's state changed),
 `config` (a mod's settings changed, from any client or the goggles' menu) and `log` (the
@@ -494,25 +495,26 @@ every two seconds (`DUSS7F ... real_soc:97,bat_on_charge:0,...,temperature:250,.
 parses the tail of that log — there is no `/sys/class/power_supply` and no battery service on this
 build. Both the session's domain and the ADB shell may read the log (measured).
 
-What stays ADB's shell: pushing and starting the host's own server, and the developer tools
-(the root terminal, `tg dev shell`, the remote screen, `tg dev key`). Everything that changes
-state is a request (below). Both the web app and `tg` use the same transport rule: try USB
+What stays ADB's shell: only pushing and starting the host's own server (and `tg adb`). Every
+operation — reads, state changes and developer tools (the root terminal, `tg dev shell`, remote
+screen, `tg dev snap`/`key`/`open`, `tg ui`, `tg logs --all`) — goes through the control
+protocol on either transport. Both the web app and `tg` use the same transport rule: try USB
 control 0 first (leaving control 1 free for PC apps such as `eyepiece-pc`), and fall back to ADB
-with the host's own server otherwise. The web app holds one transport at a time (ya-webadb takes
-the whole USB device) and stays on ADB in developer mode. `tg` opens control 0 per interface
-(`node-usb` on Linux/macOS; `koffi` + `winusb.dll` by `DeviceInterfaceGUID` on Windows, avoiding
-libusb's whole-device open); `--adb` or `--serial=S` forces ADB, and `--pr`/`--bundle` on read
-commands uses that bundle's server over ADB. When `tg` falls back to ADB it uses this tree's
-server (built with the NDK and kept while `device/` and `contract/` are unchanged, else the CI
-bundle's of this commit) or `--bundle`/`--pr`.
+with the host's own server otherwise. Toggling developer mode in the web app stays on USB
+control 0 without switching to ADB. `tg` opens control 0 per interface (`node-usb` on
+Linux/macOS; `koffi` + `winusb.dll` by `DeviceInterfaceGUID` on Windows, avoiding libusb's
+whole-device open); `--adb` or `--serial=S` forces ADB, and `--pr`/`--bundle` on read commands
+uses that bundle's server over ADB. When `tg` falls back to ADB it uses this tree's server (built
+with the NDK and kept while `device/` and `contract/` are unchanged, else the CI bundle's of this
+commit) or `--bundle`/`--pr`.
 
 **The fallback rule.** When the link drops and no operation runs, the web app goes to ADB with
-its own server if the goggles have a granted ADB interface (or in developer mode), as after a
-failed connect. Without one it waits for the link: the mods restarting. It moves back to the
-link once the status says the mods run in the tinkerglass USB mode. An operation that runs
-(install, start, stop) reconnects itself in both the web app and `tg`: it tries USB control 0
-three times, then falls back to ADB. Goggles that stay enforcing (the host's server could not
-switch SELinux, below) are refused at once with the reason, and nothing retries.
+its own server if the goggles have a granted ADB interface, as after a failed connect. Without
+one it waits for the link: the mods restarting. It moves back to the link once the status says
+the mods run in the tinkerglass USB mode. An operation that runs (install, start, stop)
+reconnects itself in both the web app and `tg`: it tries USB control 0 three times, then falls
+back to ADB. Goggles that stay enforcing (the host's server could not switch SELinux, below) are
+refused at once with the reason, and nothing retries.
 
 Head tracking is not part of the control link: PC Display's poses travel with its video, on the
 video interface, where they are produced and used.

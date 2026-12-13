@@ -2,12 +2,14 @@
   import { onDestroy } from "svelte";
   import { app } from "#web/app.svelte.ts";
   import { INTERACTIVE_SHELL } from "#core/contract.ts";
+  import type { ShellSession } from "#core/link.ts";
   import Icon from "./Icon.svelte";
   import Remote from "./Remote.svelte";
 
   let termEl: HTMLDivElement | undefined = $state();
   let remoteOpen = $state(false);
   let term = $state<{ dispose(): void } | null>(null);
+  let shell: ShellSession | null = null;
   /** the shell in `term` ended; its last output stays until a new one opens */
   let ended = $state(false);
   /** the root terminal's warning was read and accepted (this page view only) */
@@ -18,7 +20,9 @@
   let scan = $state((() => { try { return localStorage.getItem("tg.scan") === "1"; } catch { return false; } })());
 
   async function openTerminal() {
-    if (!app.dev || (term && !ended) || !termEl) return;
+    if (!app.g || (term && !ended) || !termEl) return;
+    await shell?.close().catch(() => {});
+    shell = null;
     term?.dispose();
     term = null;
     ended = false;
@@ -30,33 +34,31 @@
     t.open(termEl);
     fit.fit();
     term = t;
-    const sp = app.dev.adb.subprocess.shellProtocol;
-    if (!sp) { t.writeln("this device has no shell protocol (v2)"); return; }
-    // not a plain login shell: DJI's rc asks production units for a debug password (contract.ts)
-    const pty = await sp.pty({ command: INTERACTIVE_SHELL, terminalType: "xterm-256color" });
-    const w = pty.input.getWriter();
-    t.onData((d) => void w.write(new TextEncoder().encode(d)));
-    t.onResize(({ rows, cols }) => void pty.resize(rows, cols));
-    await pty.resize(t.rows, t.cols);
-    void (async () => {
-      const r = pty.output.getReader();
-      for (;;) {
-        const { done, value } = await r.read();
-        if (done) break;
-        t.write(value);
-      }
-    })().catch(() => {});
-    void pty.exited.then((code) => `exit ${code}`, (e) => (e instanceof Error ? e.message : String(e))).then((why) => {
-      t.writeln(`\r\n[shell ended: ${why}]`);
+    try {
+      // not a plain login shell: DJI's rc asks production units for a debug password (contract.ts)
+      const pty = await app.g.link.openShell({
+        command: INTERACTIVE_SHELL, rows: t.rows, cols: t.cols, term: "xterm-256color",
+        onData: (d) => t.write(d),
+      });
+      shell = pty;
+      t.onData((d) => void pty.write(d).catch(() => {}));
+      t.onResize(({ rows, cols }) => void pty.resize(rows, cols).catch(() => {}));
+      void pty.exited.then((code) => `exit ${code}`, (e) => (e instanceof Error ? e.message : String(e))).then((why) => {
+        t.writeln(`\r\n[shell ended: ${why}]`);
+        if (shell === pty) shell = null;
+        if (term === t) ended = true;
+      });
+    } catch (e) {
+      t.writeln(`\r\n[could not open shell: ${e instanceof Error ? e.message : e}]`);
       if (term === t) ended = true;
-    });
+    }
   }
-  onDestroy(() => term?.dispose());
+  onDestroy(() => { void shell?.close().catch(() => {}); shell = null; term?.dispose(); });
 
   async function pull() {
-    if (!app.dev) return;
+    if (!app.g) return;
     try {
-      const data = await app.dev.pull(path);
+      const data = await app.g.device().pull(path);
       const a = document.createElement("a");
       a.href = URL.createObjectURL(new Blob([data as BlobPart]));
       a.download = path.split("/").pop() || "file";
@@ -69,7 +71,7 @@
 <div class="card dev">
   <div class="row between">
     <h3><Icon name="terminal" size={18} /> Developer</h3>
-    <span class="small muted mono">tgd {app.status?.tgd} · {app.dev?.label}{app.status?.ram ? " · RAM try" : ""}</span>
+    <span class="small muted mono">tgd {app.status?.tgd} · {app.g?.via === "usb" ? "USB control 0" : app.dev?.label ?? "ADB"}{app.status?.ram ? " · RAM try" : ""}</span>
   </div>
   <p class="small muted">Installs go to <code>/vendor/tinkerglass</code> (a try: a RAM overlay over it), settings and data to
     <code>/data/tinkerglass</code>. Sessions run in the stock UI's SELinux domain, permissive (connecting switches goggles that booted stock).</p>
@@ -138,7 +140,7 @@
         <div><button class="danger" onclick={() => (rootOk = true)}>I understand the risk</button></div>
       </div>
     {:else}
-      <p class="small muted">Runs as root in the ADB shell's SELinux domain. <code>exit</code> ends it.</p>
+      <p class="small muted">Runs as root through the control link. <code>exit</code> ends it.</p>
       <div class="term" bind:this={termEl}></div>
       {#if !term || ended}<div><button class="danger" onclick={openTerminal}><Icon name="terminal" size={18} /> {ended ? "Open a new root terminal" : "Open root terminal"}</button></div>{/if}
     {/if}

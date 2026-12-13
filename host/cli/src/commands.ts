@@ -21,7 +21,7 @@ import { encodePng } from "../../core/src/png.ts";
 import { collectReport } from "../../core/src/report.ts";
 import { panelShot, screenshot, type Shot } from "../../core/src/screen.ts";
 import { sessionView } from "../../core/src/session.ts";
-import { adbAvailable, adbDevices, connectDevice, type AdbDevice } from "./adb.ts";
+import { adbAvailable, connectDevice, type AdbDevice } from "./adb.ts";
 import { build, discoverMods, findNdk, ndkMissing } from "./build.ts";
 import { DEV, ROOT, register, type Args, type Out } from "./registry.ts";
 import { containerRuntime, nativeComplete, noRuntimeReason } from "./devtest.ts";
@@ -124,19 +124,21 @@ async function linked(a: Args, opts?: { forceAdb?: boolean }): Promise<{
 }
 
 /** Run with the goggles linked; the link closes afterwards (also the one a reconnect made). */
-async function withGoggles<T>(
+export async function withGoggles<T>(
   a: Args,
-  run: (l: { g: LinkGoggles; firmware: (s: TgdStatus | null) => FirmwareInfo; o: (out: Out) => SessionOpts & { log: (s: string) => void } }) => Promise<T>,
+  run: (l: { g: LinkGoggles; dev: Device; firmware: (s: TgdStatus | null) => FirmwareInfo; o: (out: Out) => SessionOpts & { log: (s: string) => void } }) => Promise<T>,
   opts?: { forceAdb?: boolean },
 ): Promise<T> {
   const { g, reconnect, firmware: fw } = await linked(a, opts);
   let live = g;
+  const track = async () => (live = await reconnect());
+  const dev = g.device(track);
   const o = (out: Out) => ({
-    log: progress(a, out), reconnect,
+    log: progress(a, out), reconnect: track,
     reconnected: (n: LinkGoggles) => { live = n; },
     detail: a.flags.has("verbose") ? (line: string, writing: boolean) => progress(a, out)(`  ${writing ? "[writing] " : ""}${line}`) : undefined,
   });
-  try { return await run({ g, firmware: fw, o }); } finally { await live.link.close().catch(() => {}); if (live !== g) await g.link.close().catch(() => {}); }
+  try { return await run({ g, dev, firmware: fw, o }); } finally { await live.link.close().catch(() => {}); if (live !== g) await g.link.close().catch(() => {}); }
 }
 
 /** A command that reads through the control protocol: with --pr=<n>, that pull request's server. */
@@ -247,7 +249,7 @@ register("logs", {
   summary: "the goggles' tinkerglass log (-f: follow; --mod=<id>: one module; --since=90s|5m|session|<date>; --grep=<regex>; --all: one timeline with the PC Display and Screen Cast bridge (B) and kernel (K) logs, in wall time; --bridge: PC Display bridge log alone; --report=file.json: every log, whole, as the app's report)",
   usage: "tg logs [-f|--follow] [--mod=<id>] [--lines=N] [--since=90s|5m|session|<date>] [--grep=<regex>] [--all] [--bridge] [--report=file.json] [--bundle=zip|--pr=<n>]",
   run: reading(async (a, out) => {
-    const { dev, g, firmware: fw } = await linked(a, { forceAdb: a.flags.has("all") || a.flags.has("pr") || a.flags.has("bundle") });
+    const { g, reconnect, firmware: fw } = await linked(a, { forceAdb: a.flags.has("pr") || a.flags.has("bundle") });
     try {
     if (a.flags.has("report")) {
       const file = flagStr(a, "report") ?? `tinkerglass-report-${Date.now()}.json`;
@@ -269,7 +271,7 @@ register("logs", {
       const keep = (l: string) => !!l && (!mod || l.includes(` ${mod}[`)) && (!grep || grep.test(l)) &&
         (since === null || Date.parse(l.slice(0, 24)) >= since);
       if (a.flags.has("all")) {
-        const all = (await timeline(dev()!, g, lines)).map((x) => x.line).filter(keep);
+        const all = (await timeline(g.device(reconnect), g, lines)).map((x) => x.line).filter(keep);
         out(all.join("\n"), { ok: true, lines: all });
         return 0;
       }
@@ -522,67 +524,88 @@ register("config", {
 });
 
 register(`${DEV}shell`, {
-  summary: "run a command in the goggles' root shell, stdout and stderr together (no args: interactive adb shell)",
-  usage: "tg dev shell [command...]",
-  run: async (a, out) => {
-    // -t: a terminal even with a command (the command skips DJI's debug-password rc)
-    const dev = await connectDevice(serial(a));
-    if (!a.pos.length) return spawnSync("adb", [...(serial(a) ? ["-s", serial(a)!] : []), "shell", "-t", INTERACTIVE_SHELL], { stdio: "inherit" }).status ?? 1;
+  summary: "run a command in the goggles' root shell, stdout and stderr together (no args: interactive root shell over the control link)",
+  usage: "tg dev shell [command...] [--adb]",
+  run: (a, out) => withGoggles(a, async ({ g, dev }) => {
+    if (!a.pos.length) {
+      const rows = process.stdout.rows || 24, cols = process.stdout.columns || 80;
+      const sh = await g.link.openShell({
+        command: INTERACTIVE_SHELL, rows, cols, term: process.env.TERM || "xterm-256color",
+        onData: (d) => { process.stdout.write(d); },
+      });
+      const tty = !!process.stdin.isTTY;
+      const onIn = (chunk: Buffer) => { void sh.write(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)).catch(() => {}); };
+      const onResize = () => { void sh.resize(process.stdout.rows || 24, process.stdout.columns || 80).catch(() => {}); };
+      if (tty) process.stdin.setRawMode(true);
+      process.stdin.resume();
+      process.stdin.on("data", onIn);
+      process.stdout.on("resize", onResize);
+      try {
+        return await sh.exited;
+      } finally {
+        process.stdin.off("data", onIn);
+        process.stdout.off("resize", onResize);
+        if (tty) process.stdin.setRawMode(false);
+        process.stdin.pause();
+        await sh.close();
+      }
+    }
     const r = await dev.sh(`{ ${a.pos.join(" ")}\n} 2>&1`);
     out(r.out.trimEnd() + (r.code ? `${r.out.trim() ? "\n" : ""}(exit ${r.code})` : ""), { ok: r.code === 0, code: r.code, out: r.out });
     return r.code === 0 ? 0 : 1;
-  },
+  }),
 });
 
 register(`${DEV}open`, {
   summary: "start a mod's app as a tap in the goggles' menu does (e.g. tg dev open pcdisplay); --args=\"-V -H\": extra arguments; --snap=file.png screenshots afterwards",
-  usage: "tg dev open <entry|mod> [--args=\"...\"] [--snap=file.png] [--scale=1|2|4] [--ui]",
+  usage: "tg dev open <entry|mod> [--args=\"...\"] [--snap=file.png] [--scale=1|2|4] [--ui] [--adb]",
   run: async (a, out) => {
     const name = a.pos[0];
     if (!name) throw new Error("usage: tg dev open <entry|mod> (see the menu file: tg dev shell cat /vendor/tinkerglass/current/menu)");
-    const dev = await connectDevice(serial(a));
-    await launchApp(dev, name, (flagStr(a, "args") ?? "").split(/\s+/).filter(Boolean));
-    const snap = flagStr(a, "snap");
-    if (snap) {
-      await sleep(Number(flagStr(a, "settle") ?? 1500));
-      const shot = await snapShot(dev, a, 2);
-      writeFileSync(snap, png(shot.w, shot.h, shot.rgba));
-    }
-    out(`started ${name}${snap ? `; ${snap}` : ""}`, { ok: true, app: name, snap });
-    return 0;
+    return withGoggles(a, async ({ dev }) => {
+      await launchApp(dev, name, (flagStr(a, "args") ?? "").split(/\s+/).filter(Boolean));
+      const snap = flagStr(a, "snap");
+      if (snap) {
+        await sleep(Number(flagStr(a, "settle") ?? 1500));
+        const shot = await snapShot(dev, a, 2);
+        writeFileSync(snap, png(shot.w, shot.h, shot.rgba));
+      }
+      out(`started ${name}${snap ? `; ${snap}` : ""}`, { ok: true, app: name, snap });
+      return 0;
+    });
   },
 });
 
 register(`${DEV}snap`, {
   summary: "screenshot of what the goggles' panel shows (FPV video, cameras and UI) as PNG; --scale=2|4 for a smaller one; --ui: the UI canvas alone (needs a session); lists display effects the blend cannot draw",
-  usage: "tg dev snap [file.png] [--scale=1|2|4] [--ui [--alpha]]",
-  run: async (a, out) => {
-    const dev = await connectDevice(serial(a));
+  usage: "tg dev snap [file.png] [--scale=1|2|4] [--ui [--alpha]] [--adb]",
+  run: (a, out) => withGoggles(a, async ({ dev }) => {
     const shot = await snapShot(dev, a, 1);
     const file = a.pos[0] ?? `snap-${Date.now()}.png`;
     writeFileSync(file, png(shot.w, shot.h, shot.rgba));
     const notes = shot.notes?.length ? `\n  note: ${shot.notes.join("\n  note: ")}` : "";
     out(`${file} (${shot.w}x${shot.h})${notes}`, { ok: true, file, w: shot.w, h: shot.h, notes: shot.notes ?? [] });
     return 0;
-  },
+  }),
 });
 
 register(`${DEV}key`, {
   summary: `press goggle buttons (${KEYS.join(", ")}), e.g. tg dev key DOWN DOWN OK; --snap=file.png screenshots afterwards`,
-  usage: "tg dev key <KEY>... [--hold=ms] [--gap=ms] [--snap=file.png] [--scale=1|2|4] [--ui]",
+  usage: "tg dev key <KEY>... [--hold=ms] [--gap=ms] [--snap=file.png] [--scale=1|2|4] [--ui] [--adb]",
   run: async (a, out) => {
     const keys = a.pos.map((k) => k.toUpperCase());
     const bad = keys.filter((k) => !isKey(k));
     if (!keys.length || bad.length) throw new Error(`usage: tg dev key <KEY>... (keys: ${KEYS.join(", ")})${bad.length ? `; unknown: ${bad.join(", ")}` : ""}`);
-    const dev = await connectDevice(serial(a));
-    await pressKeys(dev, keys as KeyName[], { holdMs: Number(flagStr(a, "hold") ?? device.key_hold_ms), gapMs: Number(flagStr(a, "gap") ?? 250) });
-    const snap = flagStr(a, "snap");
-    if (!snap) { out(`pressed ${keys.join(" ")}`, { ok: true, keys }); return 0; }
-    await sleep(Number(flagStr(a, "settle") ?? 400));
-    const shot = await snapShot(dev, a, 2);
-    writeFileSync(snap, png(shot.w, shot.h, shot.rgba));
-    out(`pressed ${keys.join(" ")}; ${snap}`, { ok: true, keys, file: snap, w: shot.w, h: shot.h });
-    return 0;
+    return withGoggles(a, async ({ dev }) => {
+      await pressKeys(dev, keys as KeyName[], { holdMs: Number(flagStr(a, "hold") ?? device.key_hold_ms), gapMs: Number(flagStr(a, "gap") ?? 250) });
+      const snap = flagStr(a, "snap");
+      if (!snap) { out(`pressed ${keys.join(" ")}`, { ok: true, keys }); return 0; }
+      await sleep(Number(flagStr(a, "settle") ?? 400));
+      const shot = await snapShot(dev, a, 2);
+      writeFileSync(snap, png(shot.w, shot.h, shot.rgba));
+      out(`pressed ${keys.join(" ")}; ${snap}`, { ok: true, keys, file: snap, w: shot.w, h: shot.h });
+      return 0;
+    });
   },
 });
 
@@ -610,35 +633,36 @@ register("doctor", {
         ? `DUML interface ${iface}: WinUSB`
         : `DUML interface ${iface}: ${duml.service || "none"}; tg adb and the browser need WinUSB (Zadig, see docs/dev.md)`);
     }
-    // connecting makes the goggles permissive, or says why it cannot (selinux.ts)
-    const dev = adbAvailable() && (await adbDevices()).some((d) => d.state === "device")
-      ? await connectDevice(serial(a)).catch((e: Error) => { add("goggles", false, e.message); return null; })
-      : (add("goggles", false, "no ADB device (./tg adb)"), null);
-    if (dev) {
-      const fw = deviceFirmware(dev);
-      add("firmware", fw.status === "supported", `${fw.version ?? "unknown"} (${fw.status}; latest ${fw.latest})`);
-      add("selinux", true, "permissive");
-      // the rest through the control protocol (this tree's server, over ADB)
-      const g = await adbGoggles(a, dev).catch((e: Error) => { add("control protocol", false, e.message); return null; });
-      const t = g ? await g.link.status().then((r) => fromLink(r.tgdStatus!), (e: Error) => { add("control protocol", false, e.message); return null; }) : null;
-      const s = t && (t.installed || t.index_error) ? t : t ? null : undefined;
-      if (t) add("/vendor read-only", t.vendor_ro === true, t.vendor_ro === null ? "?" : t.vendor_ro ? "ro" : "rw");
-      const mounts = g ? await g.link.diskUsage().catch(() => []) : [];
-      const df = ["/vendor", "/data"].map((p) => mounts.find((m) => m.path === p)).filter((m) => !!m)
-        .map((m) => `${m.device} ${m.totalKb} ${m.usedKb} ${m.availKb} ${m.totalKb ? Math.ceil(m.usedKb * 100 / m.totalKb) : 0}% ${m.path}`);
-      if (g) add("free space", true, df.join(" "));
-      await g?.link.close();
-      if (a.flags.has("replace-natartos")) {
-        const lg = await adbGoggles(a, dev);
-        const legacy = await detectLegacy(lg).finally(() => lg.link.close());
-        add("no old natartos", !legacy.present && !legacy.leftovers, legacy.present || legacy.leftovers
-          ? `natartos ${legacy.version ?? ""} ${legacy.present ? "files" : "leftovers in /data"} present${legacy.running ? ", running" : ""} (tg install --replace-natartos removes them)` : "none");
+    // USB control 0 first, else ADB with the host's server
+    const conn = await linked(a, { forceAdb: a.flags.has("pr") || a.flags.has("bundle") })
+      .catch((e: Error) => { add("goggles", false, e.message); return null; });
+    if (conn) {
+      const { g, firmware: fwOf } = conn;
+      try {
+        add("goggles", true, g.via === "usb" ? "USB control 0" : "ADB control link");
+        const t = await g.link.status().then((r) => fromLink(r.tgdStatus!), (e: Error) => { add("control protocol", false, e.message); return null; });
+        const s = t && (t.installed || t.index_error) ? t : t ? null : undefined;
+        const fw = fwOf(t);
+        add("firmware", fw.status === "supported", `${fw.version ?? "unknown"} (${fw.status}; latest ${fw.latest})`);
+        add("selinux", true, "permissive");
+        if (t) add("/vendor read-only", t.vendor_ro === true, t.vendor_ro === null ? "?" : t.vendor_ro ? "ro" : "rw");
+        const mounts = await g.link.diskUsage().catch(() => []);
+        const df = ["/vendor", "/data"].map((p) => mounts.find((m) => m.path === p)).filter((m) => !!m)
+          .map((m) => `${m.device} ${m.totalKb} ${m.usedKb} ${m.availKb} ${m.totalKb ? Math.ceil(m.usedKb * 100 / m.totalKb) : 0}% ${m.path}`);
+        add("free space", true, df.join(" "));
+        if (a.flags.has("replace-natartos")) {
+          const legacy = await detectLegacy(g);
+          add("no old natartos", !legacy.present && !legacy.leftovers, legacy.present || legacy.leftovers
+            ? `natartos ${legacy.version ?? ""} ${legacy.present ? "files" : "leftovers in /data"} present${legacy.running ? ", running" : ""} (tg install --replace-natartos removes them)` : "none");
+        }
+        if (s !== undefined) {
+          add("tinkerglass", true, s ? `${s.version}${s.ram ? " (RAM try)" : ""} ${isHealthy(s) ? "healthy" : s.session.running ? "starting" : "not running"}` : "not installed");
+          if (s) add("directories", !s.tree, s.tree ?? "all present, modes and labels as in the contract");
+        }
+        if (t) add("stock UI service", t.stock_ui === "running" || t.session.running, `init.svc.dji_glasses=${t.stock_ui || "?"}${t.session.running ? " (session running)" : ""}`);
+      } finally {
+        await g.link.close().catch(() => {});
       }
-      if (s !== undefined) {
-        add("tinkerglass", true, s ? `${s.version}${s.ram ? " (RAM try)" : ""} ${isHealthy(s) ? "healthy" : s.session.running ? "starting" : "not running"}` : "not installed");
-        if (s) add("directories", !s.tree, s.tree ?? "all present, modes and labels as in the contract");
-      }
-      if (t) add("stock UI service", t.stock_ui === "running" || t.session.running, `init.svc.dji_glasses=${t.stock_ui || "?"}${t.session.running ? " (session running)" : ""}`);
     }
     out(checks.map((c) => `${c.ok ? "ok  " : "WARN"} ${c.name.padEnd(18)} ${c.detail}`).join("\n"), { ok: checks.every((c) => c.ok), checks });
     return 0;
@@ -665,17 +689,18 @@ register("screencast", {
       const serve = shows(a, "serve"), stop = shows(a, "stop");
       if (serve === stop) throw new Error(serve ? "use --serve or --stop, not both" : "--serve and --stop take no value");
       const which = serve ? "serve" : "stop";
-      for (const k of a.flags.keys()) if (!["serve", "stop", "serial", "json"].includes(k)) throw new Error(`--${which} takes only --serial (got --${k})`);
+      for (const k of a.flags.keys()) if (!["serve", "stop", "adb", "serial", "json"].includes(k)) throw new Error(`--${which} takes only --adb/--serial (got --${k})`);
       if (a.pos.length) throw new Error(`unexpected screencast argument: ${a.pos[0]}`);
-      const dev = await connectDevice(serial(a));
-      if (which === "serve") {
-        const line = await serveNetwork(dev, progress(a, out));
-        out(line, { ok: true, serving: true });
-      } else {
-        const was = await stopServing(dev);
-        out(was ? "stopped the Screen Cast bridge" : "no Screen Cast bridge was running", { ok: true, stopped: was });
-      }
-      return 0;
+      return withGoggles(a, async ({ dev }) => {
+        if (which === "serve") {
+          const line = await serveNetwork(dev, progress(a, out));
+          out(line, { ok: true, serving: true });
+        } else {
+          const was = await stopServing(dev);
+          out(was ? "stopped the Screen Cast bridge" : "no Screen Cast bridge was running", { ok: true, stopped: was });
+        }
+        return 0;
+      });
     }
     // a flag that takes a value must have one: `--fps` alone is an error, not the default
     for (const k of ["source", "scale", "fps", "out", "serial"])

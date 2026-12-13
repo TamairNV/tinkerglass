@@ -137,13 +137,14 @@ test("the web app uses one transport at a time, and only the goggles it is conne
   goggles.running = true;
   await app.refresh();
 
-  // developer mode stays on ADB; leaving it goes back to the link
+  // developer mode stays on the control link (all dev tools go through the protocol too)
   await app.adb(async () => {});
   assert.equal(app.g?.via, "usb");
   app.setDevMode(true);
   await idle();
-  assert.equal(app.link, null);
-  assert.equal(app.g?.via, "adb");
+  assert.notEqual(app.link, null);
+  assert.equal(app.dev, null);
+  assert.equal(app.g?.via, "usb");
   app.setDevMode(false);
   await idle();
   assert.equal(app.dev, null);

@@ -149,12 +149,11 @@ class App {
   }
   get bootState(): BootStartState { return bootStartState(this.status, !!this.fw?.bootStart); }
 
-  /** Developer mode stays on ADB (the terminal and the remote screen use it). */
+  /** Developer tools (terminal, remote screen, file pull) run over the control link too, so
+   *  toggling developer mode does not switch transports. */
   setDevMode(on: boolean) {
     this.devMode = on;
     store("tg.dev", on);
-    // on: from the link to ADB; off: back to the link, if it can take over
-    if (on ? this.link : this.dev) void this.guard(on ? "Connecting ADB" : "Releasing ADB", () => this.withAdb(async () => {}));
   }
 
   /** Sessions run as at boot, exactly as from ./tg (same core code). */
@@ -175,7 +174,7 @@ class App {
   /** A new link after the one in use went during an operation: the same USB interface first
    *  (a session switch restarts core.link: no re-enumeration), else ADB with the page's server. */
   private relink = async (): Promise<LinkGoggles> => {
-    if (this.usb && !this.devMode && !this.outdated && await this.tinkerglassDevice()) {
+    if (this.usb && !this.outdated && await this.tinkerglassDevice()) {
       for (let i = 0; i < 3; i++) {
         try {
           await this.closeLink();
@@ -308,8 +307,8 @@ class App {
 
   private async fallBack() {
     // as things are when the link went (a reconnect meanwhile decides for itself)
-    const disconnected = this.disconnected, devMode = this.devMode;
-    const next = transportAfterLoss({ adbGranted: !!(await grantedAdbDevice().catch(() => undefined)), devMode, disconnected });
+    const disconnected = this.disconnected;
+    const next = transportAfterLoss({ adbGranted: !!(await grantedAdbDevice().catch(() => undefined)), disconnected });
     if (this.link || this.dev || this.busy) return;
     if (next === "adb") {
       try {
@@ -432,11 +431,11 @@ class App {
   }
 
   /** From ADB back to the link, if the link can take over: the tinkerglass USB mode with the
-   *  mods running, a control interface granted, and nothing that keeps ADB (developer mode, an
-   *  install that speaks an older protocol). */
+   *  mods running, a control interface granted, and nothing that keeps ADB (an install that
+   *  speaks an older protocol). */
   private async backToLink(say: boolean) {
     const s = this.status;
-    if (!this.dev || !this.usb || !linkCanTakeOver({ running: !!s?.session.running, usbActive: !!s?.usb.active, devMode: this.devMode, outdated: !!this.outdated })) return;
+    if (!this.dev || !this.usb || !linkCanTakeOver({ running: !!s?.session.running, usbActive: !!s?.usb.active, outdated: !!this.outdated })) return;
     if (await this.tinkerglassDevice()) await this.releaseAdb();
     else if (say) this.log("control link: the tinkerglass USB mode is active but no control interface is granted; staying on ADB");
   }

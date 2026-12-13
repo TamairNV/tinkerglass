@@ -24,7 +24,7 @@ import { LinkGoggles, dataPath } from "#core/goggles.ts";
 import { InterfaceBusy, OutdatedGoggles, Role, Topic, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, connectControl, type ControlLink, type LinkEvent } from "#core/link.ts";
 import { isCore } from "#core/mod/manifest.ts";
 import { defaultSelection, downgradeFor, updateFor, type Update } from "#core/plan.ts";
-import { isRunning } from "#core/session.ts";
+import { isRunning, sessionView, waitHealthy } from "#core/session.ts";
 import { collectReport } from "#core/report.ts";
 import { enableAdb, UsbClaimError } from "#core/usb.ts";
 import { connection } from "./connection.svelte.ts";
@@ -789,29 +789,21 @@ class App {
     }));
   };
 
-  /** A UI reload of the running session, asked through the control protocol (the goggles do
-   *  it), then the health check, watched through the status. */
-  private async reloadUi(): Promise<SessionResult> {
-    const before = this.status?.session.info?.uiPid ?? 0;
-    await this.g!.link.reload();
-    return this.reloaded(before);
-  }
-
-  /** After a UI reload: tgd writes a new session line (a new UI pid); wait until
-   *  that one passed its health check. The link itself stays (core.link is not restarted). */
+  /** After the goggles reloaded their UI themselves (a setting that is not live): wait until a
+   *  new UI passed its health check, with the progress view's phases, like a start. */
   private async reloaded(before: number): Promise<SessionResult> {
-    const end = Date.now() + 60_000;
-    let s: TgdStatus | null = null;
-    while (Date.now() < end && this.g) {
-      await sleep(1000);
-      s = await this.g.status().catch(() => null);
-      if (s?.session.info && s.session.info.uiPid !== before && isHealthy(s)) return { ok: true, status: s };
-    }
-    return { ok: !!s && isHealthy(s), status: s };
+    const s = await waitHealthy(this.g!, {
+      log: this.log,
+      timeoutMs: 60_000,
+      notUi: before,
+      progress: (p) => { if (this.progress) { this.progress.session = p; this.progress.sessionAt = Date.now(); } },
+      running: (st) => { this.status = st; },
+    });
+    return { ok: !!s && isHealthy(s) && sessionView(s).ui !== before, status: s };
   }
 
   restart = () => this.guard("Restarting", () => this.watched("restart", "Restarting the mods",
-    () => this.g && this.status?.session.running ? this.reloadUi() : this.changing(false, (g) => reloadSession(g, this.session()))));
+    () => this.changing(true, (g) => reloadSession(g, this.session()))));
 
   /** Over the USB link the link ends with the mods: the answer comes first, then the page
    *  falls back to ADB (linkGone) to show the stopped state. */

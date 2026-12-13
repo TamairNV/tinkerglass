@@ -207,7 +207,7 @@ test("SELinux: the host's server switches it before it serves", async () => {
 
 test("SELinux stays enforcing: the connection is refused at once with why, no retry", async () => {
   const dev = stock();
-  chmodSync(join(dev.root, "dev/mem"), 0o444);   // the enforce byte cannot be written
+  dev.env = { TG_TEST_SELINUX_STUCK: "1" };   // the store on /dev/mem does not take: still enforcing
   await connected(dev);
   const t0 = Date.now();
   await assert.rejects(link(dev), (e: Error) => e instanceof StaysEnforcing &&

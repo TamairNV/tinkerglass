@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -17,6 +18,12 @@
 
 int selinux_permissive(const char *comp, const char *who) {
     static const uint32_t addrs[] = TG_SELINUX_STATE, sigs[] = TG_SELINUX_SIGNATURE;
+    int lost = 0;
+#ifdef TG_HOST
+    /* TG_TEST_SELINUX_STUCK: the store is lost, leaving the caller to see it still enforcing (as on
+     * a unit whose /dev/mem refuses it). A host cannot get that from file modes: root writes 0444. */
+    lost = getenv("TG_TEST_SELINUX_STUCK") != NULL;
+#endif
     char p[TGC_PATH_MAX];
     P(p, TG_PATH_DEV_MEM);
     int fd = open(p, O_RDWR | O_SYNC | O_CLOEXEC);
@@ -39,7 +46,7 @@ int selinux_permissive(const char *comp, const char *who) {
             if (word != sigs[s]) continue;
             if (*(volatile uint8_t *)(m + (a - base) + TG_SELINUX_ENFORCE_OFFSET))
                 tgc_log('I', comp, "%s: SELinux permissive (selinux_state at 0x%x)", who, (unsigned)a);
-            *(volatile uint8_t *)(m + (a - base) + TG_SELINUX_ENFORCE_OFFSET) = 0;
+            if (!lost) *(volatile uint8_t *)(m + (a - base) + TG_SELINUX_ENFORCE_OFFSET) = 0;
             rc = 0;
             break;
         }

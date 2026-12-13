@@ -2,6 +2,7 @@
 // one place for `tg boot`/`tg status` and the web app. The behaviour is tgd's (session.c, boot.c;
 // docs/safety.md); the numbers come from the contract.
 import { device } from "./contract.ts";
+import { SessionMode } from "./gen/tinkerglass-control.ts";
 import type { TgdStatus } from "./tgd.ts";
 
 const count = (n: number) => ["no", "one", "two", "three", "four"][n] ?? String(n);
@@ -41,11 +42,20 @@ export type BootStartState =
   | "on"
   | "paused";       // armed, but tgd turned it off until it is armed again
 
+/** The starts that stay counted as failed. tgd counts a boot start as an attempt from the moment
+ *  it starts and gives it back at the health check, so the boot session still running is not one. */
+export function failedStarts(s: TgdStatus | null): number {
+  if (!s) return 0;
+  const boot = s.session.running && s.session.info?.mode === SessionMode.BOOT;
+  return Math.max(0, s.attempts - (boot ? 1 : 0));
+}
+
 /** Why an armed boot start does nothing until it is switched on again; null when it will run. */
 export function bootStartPause(s: TgdStatus | null): string | null {
   if (!s?.armed) return null;
-  if (s.attempts >= s.attempts_max)
-    return `${count(s.attempts)} starts in a row didn't run ${device.limits.health_check_s} s without trouble`;
+  const failed = failedStarts(s);
+  if (failed >= s.attempts_max)
+    return `${count(failed)} starts in a row didn't run ${device.limits.health_check_s} s without trouble`;
   if (s.build.installed && s.build.current !== s.build.installed) return "the goggles' firmware changed since the install";
   if (!s.boot_trigger) return "the boot hook is missing (DJI cleared the cache)";
   return null;

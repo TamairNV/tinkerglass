@@ -8,6 +8,7 @@
 // progress lines), start (the running session switches in place; its tgd hands over to the new one
 // when tgd changed), health, finish (settle, or revert to the previous version).
 import type { Bundle } from "./bundle.ts";
+import { failedStarts } from "./bootstart.ts";
 import type { FirmwareInfo } from "./contract.ts";
 import { device } from "./contract.ts";
 import { sleep } from "./device.ts";
@@ -287,8 +288,8 @@ export async function install(g0: LinkGoggles, bundle: Bundle, sel: Selection, o
   if (isHealthy(after)) {
     if (!ram) {
       // arming resets the attempt ladder: say so when it had paused boot start
-      if (plan.bootStart && before?.armed && before.attempts >= before.attempts_max)
-        log(`boot start had paused after ${before.attempts} starts that never became healthy; this install arms it again`);
+      if (plan.bootStart && before?.armed && failedStarts(before) >= before.attempts_max)
+        log(`boot start had paused after ${failedStarts(before)} starts that never became healthy; this install arms it again`);
       // start at power-on may have been turned off while the check ran (turning it on waits for it)
       const arm = plan.bootStart && (opts.bootStartWanted?.() ?? true);
       if (plan.bootStart && !arm) log("start at power-on was turned off during the check: leaving it off");

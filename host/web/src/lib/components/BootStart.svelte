@@ -3,13 +3,14 @@
   // when it turns itself off, the last boot and the failed-start counter. The text is
   // host/core's (the CLI prints the same). It sits inside the status card ("Mods are running").
   import { app } from "#web/app.svelte.ts";
-  import { bootStartNote, bootStartPause, lastBoot } from "#core/bootstart.ts";
+  import { bootStartNote, bootStartPause, failedStarts, lastBoot } from "#core/bootstart.ts";
   import Icon from "./Icon.svelte";
 
   const note = bootStartNote("here");
   const s = $derived(app.status);
   const bs = $derived(app.bootState);
   const pause = $derived(bootStartPause(s));
+  const failed = $derived(failedStarts(s));
   const lb = $derived(lastBoot(s));
   const ram = $derived(!!s?.ram);
   const fmt = (d: Date) => d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -65,13 +66,13 @@
   {/if}
 
   {#if bs !== "unavailable"}
-    {#if lb || (s?.armed && s.attempts > 0)}
+    {#if lb || (s?.armed && failed > 0)}
       <div class="facts">
         {#if lb}
           <div><span class="k">Last boot</span><span class="v"><span class="pill {lb.tone}">{lb.text}</span>{#if lb.at}<span class="small muted">{fmt(lb.at)}</span>{/if}</span></div>
         {/if}
-        {#if s?.armed && s.attempts > 0}
-          <div><span class="k">Failed starts</span><span class="v"><strong>{s.attempts}</strong><span class="small muted">of {s.attempts_max} before it pauses</span></span></div>
+        {#if s?.armed && failed > 0}
+          <div><span class="k">Failed starts</span><span class="v"><strong>{failed}</strong><span class="small muted">of {s.attempts_max} before it pauses</span></span></div>
         {/if}
       </div>
     {/if}

@@ -1,7 +1,7 @@
 // Session progress and boot start, as the CLI and the web app show them (pure parts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bootStartNote, bootStartPause, bootStartState, bootStartText, lastBoot } from "../src/bootstart.ts";
+import { bootStartNote, bootStartPause, bootStartState, bootStartText, failedStarts, lastBoot } from "../src/bootstart.ts";
 import { device } from "../src/contract.ts";
 import { SessionMode } from "../src/gen/tinkerglass-control.ts";
 import type { TgdStatus } from "../src/tgd.ts";
@@ -84,6 +84,24 @@ test("boot start state: off, on, paused (ladder, firmware update, wiped hook), u
   assert.equal(bootStartState(st({ armed: true, build: { current: "b2", installed: "b1" } }), true), "paused");
   assert.equal(bootStartState(st({ armed: true, boot_trigger: false }), true), "paused");
   assert.equal(bootStartState(st({ armed: true, tree: "/data/tinkerglass/run has mode 755, not 775" }), true), "on");
+});
+
+test("the boot start in flight has not failed yet", () => {
+  const boot = "mode=boot tgd=1 ui=50 started=1000 healthy=0";
+  // tgd counts the boot start when it starts and gives it back at the health check
+  assert.equal(failedStarts(st({ armed: true, attempts: 1, info: boot })), 0);
+  assert.equal(bootStartState(st({ armed: true, attempts: 1, info: boot }), true), "on");
+  // even the last attempt before the ladder pauses may still pass
+  assert.equal(failedStarts(st({ armed: true, attempts: 2, info: boot })), 1);
+  assert.equal(bootStartPause(st({ armed: true, attempts: 2, info: boot })), null);
+  // a manual start counts no attempt: the raised counter is real
+  const start = "mode=start tgd=1 ui=50 started=1000 healthy=0";
+  assert.equal(failedStarts(st({ armed: true, attempts: 1, info: start })), 1);
+  assert.equal(bootStartState(st({ armed: true, attempts: 2, info: start }), true), "paused");
+  // no session at all: what is counted failed, failed
+  assert.equal(failedStarts(st({ armed: true, attempts: 1, running: false })), 1);
+  // a healthy boot session has given its attempt back; never below zero
+  assert.equal(failedStarts(st({ armed: true, attempts: 0, info: "mode=boot tgd=1 ui=50 started=1000 healthy=1" })), 0);
 });
 
 test("last boot, readable", () => {

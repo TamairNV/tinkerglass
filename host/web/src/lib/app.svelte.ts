@@ -456,16 +456,18 @@ class App {
     if (this.linkBusy) return;
     const s = this.status;
     if (!this.dev || !this.usb || !linkCanTakeOver({ running: !!s?.session.running, usbActive: !!s?.usb.active, outdated: !!this.outdated })) return;
-    if (await this.tinkerglassDevice()) await this.releaseAdb();
+    const d = await this.tinkerglassDevice();
+    if (d) await this.releaseAdb(d);
     else if (say) this.log("control link: the tinkerglass USB mode is active but no control interface is granted; staying on ADB");
   }
 
-  /** Let go of ADB and use the link again (now, or once the mods run). */
-  private async releaseAdb() {
+  /** Let go of ADB and use the link again (now, or once the mods run). `d` is the device as it is
+   *  granted now: a USB-mode switch re-enumerates the goggles, so `this.usb` may be the old one. */
+  private async releaseAdb(d: USBDevice) {
+    this.usb = d;
     await this.closeAdb();
-    if (!this.usb) return;
     try {
-      await this.openLink(this.usb);
+      await this.openLink(d);
       this.status = await this.g!.status();
     } catch (e) {
       await this.closeLink();

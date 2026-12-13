@@ -581,6 +581,28 @@ export interface UsbInterface extends Pipe {
  *  another's interface (PC Display and Screen Cast share it). */
 const videoHeld = new WeakSet<USBDevice>();
 
+/** Chrome refuses every interface state change while another one is in flight ("An operation that
+ *  changes interface state is in progress"): after this page's own release or close, or another
+ *  tab's. It clears within a moment and is not a program holding the interface. */
+const inFlight = (e: unknown) =>
+  e instanceof Error && (e.name === "InvalidStateError" || /operation that changes interface state/i.test(e.message));
+
+/** The wait for such a state change to settle, before a claim failure is taken as a refusal. */
+const CLAIM_TRIES = 10;
+const CLAIM_MS = 150;
+
+/** Runs an interface state change, retrying only while the refusal is such a state change. */
+async function retried<T>(fn: () => Promise<T>): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (i >= CLAIM_TRIES || !inFlight(e)) throw e;
+      await new Promise((r) => setTimeout(r, CLAIM_MS));
+    }
+  }
+}
+
 /** Claim one tinkerglass interface (by class/subclass/protocol, never by number) of an open or
  *  closed device and make a pipe of its bulk pair. Other interfaces stay untouched (Chrome
  *  claims per interface, so the web app's ADB and another program's interfaces keep working). */
@@ -597,8 +619,10 @@ export async function openInterface(dev: USBDevice, protocol: number, what = "in
 }
 
 async function claim(dev: USBDevice, protocol: number, what: string, released: () => void): Promise<UsbInterface> {
-  if (!dev.opened) await dev.open();
-  if (!dev.configuration) await dev.selectConfiguration(1);
+  await retried(async () => {
+    if (!dev.opened) await dev.open();
+    if (!dev.configuration) await dev.selectConfiguration(1);
+  });
   const iface = dev.configuration!.interfaces.find((i) => {
     const a = i.alternates[0];
     return a && a.interfaceClass === USB_CLASS && a.interfaceSubclass === USB_SUBCLASS && a.interfaceProtocol === protocol;
@@ -609,11 +633,12 @@ async function claim(dev: USBDevice, protocol: number, what: string, released: (
   const epOut = alt.endpoints.find((e) => e.direction === "out" && e.type === "bulk");
   if (!epIn || !epOut) throw new LinkError(`the tinkerglass ${what} has no bulk endpoint pair`);
   try {
-    await dev.claimInterface(iface.interfaceNumber);
+    await retried(() => dev.claimInterface(iface.interfaceNumber));
   } catch (e) {
     // Chrome claims per interface: only a program that claims this very interface is meant.
     // Control 1 is eyepiece-pc's, the video interface the streamers'; DJI Assistant never
     // claims ours (it takes the device for its own interfaces).
+    if (inFlight(e)) throw new LinkError(`The goggles' ${what} stayed busy with a USB state change: ${(e as Error).message}`);
     const holder = protocol === USB_PROTOCOL.control1 ? "eyepiece-pc streaming to the goggles"
       : protocol === USB_PROTOCOL.video ? "PC Display or Screen Cast streaming (this page or eyepiece-pc)"
       : "another tab or window with this app, or a tinkerglass command in a terminal";
@@ -645,15 +670,28 @@ async function claim(dev: USBDevice, protocol: number, what: string, released: (
   };
 }
 
-/** The control link on control 0 (the web app's) or 1, after Hello. */
-export async function connectControl(dev: USBDevice, which: 0 | 1, role: Role, client: string): Promise<ControlLink> {
+/** How to connect: the control link on control 0 (the web app's) or 1, after Hello. */
+export interface ConnectOpts {
+  /** How long the Hello may take (the default 2 s; tests use less). */
+  helloMs?: number;
+  /** How long the interface close may take before the device is closed instead (1.5 s). */
+  closeMs?: number;
+}
+
+export async function connectControl(dev: USBDevice, which: 0 | 1, role: Role, client: string, opts: ConnectOpts = {}): Promise<ControlLink> {
   const pipe = await openInterface(dev, which === 0 ? USB_PROTOCOL.control0 : USB_PROTOCOL.control1, `control ${which} interface`);
   const link = new ControlLink(pipe);
   try {
-    await link.hello(role, client);
+    await link.hello(role, client, opts.helloMs);
   } catch (e) {
-    // a transfer that never completes can hold the close as well: do not wait for it
-    await Promise.race([pipe.close().catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
+    // A transfer that never completes (the server is gone) holds the close as well: do not wait
+    // for it. Closing the device aborts the transfer and gives the interface back, or the next
+    // attempt (the mods may start again in a moment) finds it claimed by this page.
+    const closed = await Promise.race([
+      pipe.close().then(() => true, () => true),
+      new Promise<boolean>((r) => setTimeout(() => r(false), opts.closeMs ?? 1500)),
+    ]);
+    if (!closed) await dev.close().catch(() => {});
     throw e;
   }
   return link;

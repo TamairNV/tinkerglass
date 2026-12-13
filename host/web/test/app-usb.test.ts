@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
 import type { Bundle } from "#core/bundle.ts";
-import { InterfaceBusy, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, type LinkEvent } from "#core/link.ts";
+import { InterfaceBusy, LinkError, USB_CLASS, USB_PROTOCOL, USB_SUBCLASS, type LinkEvent } from "#core/link.ts";
 import { StaysEnforcing } from "#core/selinux.ts";
 import type { WebAdbDevice } from "../src/lib/webadb.ts";
 
@@ -242,7 +242,7 @@ test("the web app uses one transport at a time, and only the goggles it is conne
     app.disconnected = false;
     app.dev = asAdb(new AdbFixture(b));
     app.usb = busy as unknown as USBDevice;
-    await (app as unknown as { releaseAdb(): Promise<void> }).releaseAdb();
+    await (app as unknown as { releaseAdb(d: USBDevice): Promise<void> }).releaseAdb(busy as unknown as USBDevice);
     assert.match(app.linkBusy ?? "", /in use by another program/);
     assert.equal(busy.connects, 1);
     assert.equal(app.dev, asAdb(adbs.at(-1)!), "back on ADB");
@@ -253,6 +253,26 @@ test("the web app uses one transport at a time, and only the goggles it is conne
     await app.reconnect();
     assert.equal(busy.connects, 2, "Reconnect tries the link once");
     assert.equal(app.dev, asAdb(adbs.at(-1)!), "still on ADB");
+    await app.disconnect();
+  });
+
+  await t.test("a link closed by a USB state change is retried, not reported as another program", async () => {
+    class StateUsb extends Usb {
+      connects = 0;
+      async connect(): Promise<never> {
+        this.connects++;
+        throw new LinkError("The goggles' control 0 interface stayed busy with a USB state change: …");
+      }
+    }
+    const state = new StateUsb("state");
+    Object.defineProperty(navigator, "usb", { configurable: true, value: { async getDevices() { return [state]; }, addEventListener() {} } });
+    t.after(() => Object.defineProperty(navigator, "usb", { configurable: true, value: { async getDevices() { return [b]; }, addEventListener() {} } }));
+    app.disconnected = false;
+    app.dev = asAdb(new AdbFixture(b));
+    app.usb = state as unknown as USBDevice;
+    await (app as unknown as { releaseAdb(d: USBDevice): Promise<void> }).releaseAdb(state as unknown as USBDevice);
+    assert.equal(app.linkBusy, null, "no 'held by another program' note for this page's own USB state change");
+    assert.equal(app.dev, null, "let go of ADB to retry the link");
     await app.disconnect();
   });
 });

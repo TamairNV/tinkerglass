@@ -524,6 +524,12 @@ Reconnect, after it lets go, is the way back. Any program that holds control 0 g
 treatment: a busy control interface is never retried every two seconds. Control 1 belongs to
 eyepiece-pc and the video interface to the streamers; DJI Assistant claims neither.
 
+A claim refused with Chrome's "an operation that changes interface state is in progress" is not
+another program: it is a state change still in flight — the page's own release after a lost link,
+or the close of its ADB transport a moment earlier. That one is retried for a second or two; only
+a claim that stays refused is reported as a held interface. A link whose Hello fails closes its
+device, so the interface is free for the next attempt instead of looking claimed.
+
 Head tracking is not part of the control link: PC Display's poses travel with its video, on the
 video interface, where they are produced and used.
 

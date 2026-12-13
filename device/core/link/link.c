@@ -1202,24 +1202,35 @@ static int write_all(int fd, const uint8_t *b, size_t n) {
     return 0;
 }
 
-static int send_msg(iface *f, const server_msg *m) {
-    static __thread uint8_t out[FRAME_HDR + PAYLOAD_MAX];
-    pb_ostream_t os = pb_ostream_from_buffer(out + FRAME_HDR, PAYLOAD_MAX);
+static int encode_frame(uint8_t *dst, size_t cap, const server_msg *m, const char *who) {
+    if (cap < FRAME_HDR) return -1;
+    pb_ostream_t os = pb_ostream_from_buffer(dst + FRAME_HDR, cap - FRAME_HDR);
     if (!pb_encode(&os, tinkerglass_control_v1_ServerMessage_fields, m)) {
-        lg('E', "%s: cannot encode a reply: %s", f->name, PB_GET_ERROR(&os));
-        return 0;
+        lg('E', "%s: cannot encode a reply: %s", who, PB_GET_ERROR(&os));
+        return -1;
     }
     uint32_t n = (uint32_t)os.bytes_written;
-    out[0] = FRAME_MAGIC; out[1] = FRAME_VERSION; out[2] = out[3] = 0;
-    out[4] = n & 0xff; out[5] = n >> 8 & 0xff; out[6] = n >> 16 & 0xff; out[7] = n >> 24;
+    dst[0] = FRAME_MAGIC; dst[1] = FRAME_VERSION; dst[2] = dst[3] = 0;
+    dst[4] = n & 0xff; dst[5] = n >> 8 & 0xff; dst[6] = n >> 16 & 0xff; dst[7] = n >> 24;
+    return (int)(FRAME_HDR + n);
+}
+
+static int send_raw(iface *f, const uint8_t *buf, size_t len) {
     pthread_mutex_lock(&f->wmu);
-    int rc = f->in < 0 ? -1 : write_all(f->in, out, FRAME_HDR + n);
-    if (rc == 0 && !f->fifo && (FRAME_HDR + n) % PACKET == 0) {
-        ssize_t z = write(f->in, out, 0);            /* a zero-length packet ends the transfer */
+    int rc = f->in < 0 ? -1 : write_all(f->in, buf, len);
+    if (rc == 0 && !f->fifo && len % PACKET == 0) {
+        ssize_t z = write(f->in, buf, 0);            /* a zero-length packet ends the transfer */
         (void)z;
     }
     pthread_mutex_unlock(&f->wmu);
     return rc;
+}
+
+static int send_msg(iface *f, const server_msg *m) {
+    static __thread uint8_t out[FRAME_HDR + PAYLOAD_MAX];
+    int len = encode_frame(out, sizeof out, m, f->name);
+    if (len < 0) return 0;
+    return send_raw(f, out, (size_t)len);
 }
 
 /* ---- events -------------------------------------------------------------------------------- */
@@ -1368,17 +1379,24 @@ static void *event_thread(void *arg) {
 
 /* ---- one interface ------------------------------------------------------------------------- */
 
-/* After the Welcome to a Hello of another protocol: what to update, as the only other message. */
-static void refuse(iface *f, const tinkerglass_control_v1_Hello *h) {
-    tinkerglass_control_v1_Event ev;
-    memset(&ev, 0, sizeof ev);
-    ev.which_body = tinkerglass_control_v1_Event_closing_tag;
-    snprintf(ev.body.closing.reason, sizeof ev.body.closing.reason,
+/* Answer a Hello of another protocol with Welcome + Closing in one write: on USB FunctionFS,
+ * a second write blocks forever if the refused client closes right after reading Welcome. */
+static int refuse(iface *f, const tinkerglass_control_v1_Hello *h, const server_msg *welcome) {
+    static __thread server_msg cl;
+    static __thread uint8_t out[2 * (FRAME_HDR + 512)];
+    memset(&cl, 0, sizeof cl);
+    cl.which_body = tinkerglass_control_v1_ServerMessage_event_tag;
+    cl.body.event.which_body = tinkerglass_control_v1_Event_closing_tag;
+    snprintf(cl.body.event.body.closing.reason, sizeof cl.body.event.body.closing.reason,
              "this tinkerglass (%s) speaks control protocol %d, \"%s\" speaks %u: update %s", TG_BUILD_VERSION, PROTOCOL,
              h->client, (unsigned)h->protocol, h->protocol < PROTOCOL ? (h->client[0] ? h->client : "the client")
                                                                       : "tinkerglass on the goggles");
-    lg('W', "%s: %s", f->name, ev.body.closing.reason);
-    send_event(f, &ev);
+    lg('W', "%s: %s", f->name, cl.body.event.body.closing.reason);
+    int n1 = encode_frame(out, sizeof out, welcome, f->name);
+    if (n1 < 0) return 0;
+    int n2 = encode_frame(out + n1, sizeof out - (size_t)n1, &cl, f->name);
+    if (n2 < 0) return send_raw(f, out, (size_t)n1);
+    return send_raw(f, out, (size_t)(n1 + n2));
 }
 
 static void serve(iface *f) {
@@ -1420,8 +1438,7 @@ static void serve(iface *f) {
             f->refused = h->protocol != PROTOCOL;
             atomic_store(&f->greeted, !f->refused);
             if (f->refused) {
-                if (send_msg(f, &out) < 0) return;
-                refuse(f, h);
+                if (refuse(f, h, &out) < 0) return;
                 if (g_adb) return;       /* --socket: one client, and it is told */
                 continue;
             }

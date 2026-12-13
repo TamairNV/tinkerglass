@@ -739,6 +739,9 @@ describe("core.link --socket (the host's server over ADB)", { timeout: 60_000 },
     usb.fifo.raw(frame(ClientMessage.encode({ body: { $case: "request", value: { id: 5, body: { $case: "status", value: {} } } } }).finish()));
     const nothing = await Promise.race([next().then(() => "answered"), sleep(600).then(() => "nothing")]);
     assert.equal(nothing, "nothing", "no request is served after the refusal");
+    // a subsequent client with the right protocol still gets answered on the same interface
+    usb.fifo.raw(hello(PROTOCOL, "tg"));
+    assert.deepEqual(await next(), { $case: "welcome", value: { protocol: PROTOCOL, version: "test", interface: 1 } });
     await usb.fifo.close();
     // --socket: the same, then the server ends
     const s = await startServer(r);

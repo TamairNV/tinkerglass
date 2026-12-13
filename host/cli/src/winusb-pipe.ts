@@ -157,7 +157,6 @@ async function loadKoffiBackend(): Promise<WinUsbBackend | null> {
 
   const CreateFileW = kernel32.func("void * __stdcall CreateFileW(const char16 *name, uint32 access, uint32 share, void *sec, uint32 disp, uint32 flags, void *tmpl)");
   const CloseHandle = kernel32.func("int __stdcall CloseHandle(void *handle)");
-  const GetLastError = kernel32.func("uint32 __stdcall GetLastError()");
 
   const WinUsb_Initialize = winusb.func("int __stdcall WinUsb_Initialize(void *devHandle, _Out_ void **ifaceHandle)");
   const WinUsb_Free = winusb.func("int __stdcall WinUsb_Free(void *ifaceHandle)");
@@ -223,7 +222,7 @@ async function loadKoffiBackend(): Promise<WinUsbBackend | null> {
             const written = [0];
             WinUsb_WritePipe.async(wh, pipeId, data, data.length, written, null, (err: unknown, ok: number) => {
               if (err) reject(err);
-              else if (!ok) reject(new LinkError(`USB write failed (Win32 error ${GetLastError()})`));
+              else if (!ok) reject(new LinkError(`USB write failed (Win32 error ${koffi.errno()})`));
               else resolve(written[0]);
             });
           });
@@ -234,7 +233,7 @@ async function loadKoffiBackend(): Promise<WinUsbBackend | null> {
             const got = [0];
             WinUsb_ReadPipe.async(wh, pipeId, buf, length, got, null, (err: unknown, ok: number) => {
               if (err) reject(err);
-              else if (!ok) reject(new LinkError(`USB read failed (Win32 error ${GetLastError()})`));
+              else if (!ok) reject(new LinkError(`USB read failed (Win32 error ${koffi.errno()})`));
               else resolve(new Uint8Array(buf.buffer, buf.byteOffset, got[0]));
             });
           });

@@ -1,7 +1,7 @@
 // tg dev test: every host test. The repository's `test` script (package.json) and the PC Display
 // bridge's C tests (mods/pcdisplay/bridge/tests/run.sh), natively where all of them can run here
 // (Linux with a C compiler), else in the container of host/dev/Dockerfile, which only provides
-// the environment (Node, pnpm, gcc). Natively elsewhere, the tests that need Linux or a C compiler
+// the environment (Node, pnpm, gcc, git). Natively elsewhere, the tests that need Linux or a C compiler
 // are reported as skipped (host/testing.ts).
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";

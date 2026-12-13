@@ -297,7 +297,7 @@ The same calls drive the app's Remote panel (Developer mode).
 
 `./tg dev test` runs every host test: the repository's `test` script (`pnpm test`) and the PC
 Display bridge's C tests (`mods/pcdisplay/bridge/tests/run.sh`). On Linux with a C compiler it
-runs them here; elsewhere in the container of `host/dev/Dockerfile` (Node, pnpm, gcc; Docker or
+runs them here; elsewhere in the container of `host/dev/Dockerfile` (Node, pnpm, gcc, git; Docker or
 Podman), which gets the checkout read-only and tests a copy, so nothing in the tree changes and
 this machine's `node_modules` never meet the container's (pnpm's store is a volume,
 `tinkerglass-dev-pnpm-store`). `--native` runs here regardless, `--container` forces the

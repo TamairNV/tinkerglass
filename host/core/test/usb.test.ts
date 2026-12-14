@@ -2,9 +2,9 @@
 // The DUML pipe follows interface 4's own endpoints in every USB mode.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { enablePlan } from "../src/duml.ts";
+import { blackboxCommandFrame, enablePlan, frame, makePkt } from "../src/duml.ts";
 import { firmware } from "../src/contract.ts";
-import { resolvePipes } from "../src/usb.ts";
+import { enableAdb, resolvePipes } from "../src/usb.ts";
 
 type If = { n: number; cls: [number, number, number]; eps: [number, "in" | "out"][] };
 function fakeDevice(ifs: If[]): USBDevice {
@@ -40,4 +40,95 @@ test("tinkerglass mode: interface 4 keeps DUML but its endpoints move to 5 / 5",
     bulkIf(8, 9, 9, [0xff, 0x42, 1]), bulkIf(9, 10, 10, [0xff, 0x54, 3]),
   ]);
   assert.deepEqual(resolvePipes(d, ports)[0], { iface: 4, epOut: 5, epIn: 5 });
+});
+
+const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+
+function fakeUsbSession(handshakeXml: string) {
+  const sent: Uint8Array[] = [];
+  const listeners = new Set<(e: USBConnectionEvent) => void>();
+  let readDone = false;
+  const reply = frame([0xbc, 0x2a, 0x14, 0x27, 0xc0, 0x00, 0x4f, ...new TextEncoder().encode(handshakeXml)]);
+  const dev = {
+    productName: "DJI Goggles",
+    configuration: fakeDevice([
+      { n: 0, cls: [0xe0, 1, 3], eps: [[2, "in"]] }, { n: 1, cls: [0x0a, 0, 0], eps: [[1, "in"], [1, "out"]] },
+      { n: 2, cls: [8, 6, 0x50], eps: [[3, "in"], [2, "out"]] },
+      bulkIf(3, 3, 4), bulkIf(4, 4, 5),
+    ]).configuration,
+    async open() {},
+    async close() {},
+    async selectConfiguration() {},
+    async claimInterface() {},
+    async releaseInterface() {},
+    async transferIn() {
+      if (readDone) throw new Error("eof");
+      readDone = true;
+      return { status: "ok", data: new DataView(reply.buffer, reply.byteOffset, reply.byteLength) };
+    },
+    async transferOut(_ep: number, data: BufferSource) {
+      const view = ArrayBuffer.isView(data)
+        ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+        : new Uint8Array(data);
+      const copy = new Uint8Array(view);
+      sent.push(copy);
+      // Trigger USB disconnect when an ADB-enable command (WMS 0x07 or N3 blackbox 0x19) is sent.
+      if (copy[9] === 0x07 || copy[9] === 0x19) {
+        for (const fn of listeners) fn({ device: dev } as unknown as USBConnectionEvent);
+      }
+      return { status: "ok", bytesWritten: copy.length };
+    },
+  } as unknown as USBDevice;
+  const usb = {
+    addEventListener(type: string, fn: (e: USBConnectionEvent) => void) { if (type === "disconnect") listeners.add(fn); },
+    removeEventListener(type: string, fn: (e: USBConnectionEvent) => void) { if (type === "disconnect") listeners.delete(fn); },
+  } as unknown as USB;
+  return { usb, dev, sent };
+}
+
+test("enableAdb dispatches N3 blackbox 19/31 frame when handshake reports zv300", async () => {
+  const { usb, dev, sent } = fakeUsbSession('<dji><device id="zv300"><firmware formal="01.00.0900"/></device></dji>');
+  const r = await enableAdb(usb, {
+    log: () => {},
+    pick: async () => dev,
+    confirmFirmware: async () => true,
+    allowScan: true,
+  });
+  assert.equal(r.alreadyEnabled, false);
+  assert.equal(r.firmware.version, "01.00.0900");
+  assert.equal(r.cmdId, firmware.n3_adb.cmd_id);
+  const enablePkts = sent.filter((p) => p[9] !== 0x00);
+  assert.equal(enablePkts.length, 1);
+  assert.equal(hex(enablePkts[0]), hex(blackboxCommandFrame()));
+});
+
+test("enableAdb keeps the G3 WMS 07/64 path unchanged for non-N3 handshakes", async () => {
+  const { usb, dev, sent } = fakeUsbSession('<dji><device id="wm170" formal="01.00.1600"/></dji>');
+  const r = await enableAdb(usb, {
+    log: () => {},
+    pick: async () => dev,
+    confirmFirmware: async () => true,
+  });
+  assert.equal(r.alreadyEnabled, false);
+  assert.equal(r.firmware.version, "01.00.1600");
+  assert.equal(r.cmdId, firmware.adb_cmd_id);
+  const enablePkts = sent.filter((p) => p[9] !== 0x00);
+  assert.equal(enablePkts.length, 1);
+  assert.equal(hex(enablePkts[0]), hex(makePkt(0x1b, 0x07, firmware.adb_cmd_id, [0x01], 0x40, 0x2711)));
+});
+
+test("enableAdb honors the injectable isN3 override", async () => {
+  const { usb, dev, sent } = fakeUsbSession('<dji><device id="unknown" formal="01.00.0900"/></dji>');
+  const seen: { device?: string; firmware?: string }[] = [];
+  const r = await enableAdb(usb, {
+    log: () => {},
+    pick: async () => dev,
+    confirmFirmware: async () => true,
+    isN3: (hs) => { seen.push(hs); return true; },
+  });
+  assert.deepEqual(seen, [{ device: "unknown", firmware: "01.00.0900" }]);
+  assert.equal(r.cmdId, firmware.n3_adb.cmd_id);
+  const enablePkts = sent.filter((p) => p[9] !== 0x00);
+  assert.equal(enablePkts.length, 1);
+  assert.equal(hex(enablePkts[0]), hex(blackboxCommandFrame()));
 });

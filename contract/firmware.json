@@ -8,6 +8,21 @@
   "$comment_adb": "adb_cmd_id: the DUML command that enables ADB; scan_cmd_ids: what the host tries next when it does not (Developer mode).",
   "adb_cmd_id": 100,
   "scan_cmd_ids": [100, 101, 102, 99, 103, 96, 97, 98, 104, 105, 106, 107, 108, 109, 110, 111],
+  "$comment_n3_adb": "Goggles N3 (zv300, fw 01.00.0900): no WMS ADB command; dji_blackbox (0x5d) 19/31 runs \"busybox df | grep <string>\" via system() as uid 0 in dji_services. Only sender 0x0a is answered (0x2a times out). Reply payload: 0x00 ok, 0xe8 grep miss (shell ran), 0xd7 busy, 0xe0 no handler.",
+  "n3_adb": {
+    "device_ids": ["zv300"],
+    "sender": 10,
+    "target": 93,
+    "cmd_set": 25,
+    "cmd_id": 49,
+    "cmd_type": 64,
+    "seq": 57344,
+    "payload_prefix": [1, 2, 0],
+    "command_prefix": "foo;",
+    "max_client_bytes": 254,
+    "adb_command": "sh /data/dji/boot-adb.sh",
+    "allowed_commands": ["sh /data/dji/boot-adb.sh"]
+  },
   "firmware": {
     "01.00.1600": {
       "status": "supported",

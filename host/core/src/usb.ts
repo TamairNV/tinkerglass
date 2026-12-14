@@ -4,7 +4,7 @@
 // package's WebUSB implementation in Node. Sends the firmware's known cmd_id
 // only; the 0x60–0x6F scan of unknown commands needs allowScan (Developer mode).
 import { device as contract, firmware, firmwareInfo, type FirmwareInfo } from "./contract.ts";
-import { enablePlan, parseHandshake, type DumlPort } from "./duml.ts";
+import { blackboxCommandFrame, enablePlan, isN3Device, parseHandshake, type DumlPort } from "./duml.ts";
 import { sleep } from "./device.ts";
 
 export interface EnableResult {
@@ -21,6 +21,8 @@ export interface EnableOpts {
   /** Called after the handshake; return false to stop before enabling. */
   confirmFirmware: (fw: FirmwareInfo) => Promise<boolean>;
   allowScan?: boolean;
+  /** Override N3 detection (default: match handshake device id against firmware.n3_adb.device_ids). */
+  isN3?: (hs: { device?: string; firmware?: string }) => boolean;
 }
 
 export class UsbClaimError extends Error {
@@ -132,6 +134,7 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
   const probe = enablePlan(firmware.adb_cmd_id, []);
   let live: Pipe | undefined;
   let fwVersion: string | undefined;
+  let hsDevice: string | undefined;
   let claimed = 0;
   let claimErr: string | undefined;
   for (const pipe of resolvePipes(d, probe.ports)) {
@@ -143,6 +146,7 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
     log("handshake…");
     const hs = parseHandshake(await handshake(d, pipe, probe.handshake, probe.initCount));
     fwVersion ??= hs.firmware;
+    hsDevice ??= hs.device;
     if (hs.ok) { live = pipe; break; }
     try { await d.releaseInterface(pipe.iface); } catch { /* ignore */ }
   }
@@ -158,12 +162,23 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
     throw new Error("stopped before enabling ADB");
   }
 
-  const plan = enablePlan(fw.adbCmdId, opts.allowScan ? firmware.scan_cmd_ids : []);
-  log(`enabling ADB (cmd_id 0x${fw.adbCmdId.toString(16)})…`);
-  let cmdId = await sendUntilGone(usb, d, live, [plan.enable], 5000);
-  if (cmdId === null && opts.allowScan && plan.candidates.length) {
-    log("no switch; scanning other cmd_ids (Developer mode)…");
-    cmdId = await sendUntilGone(usb, d, live, plan.candidates, 0);
+  // N3 00/4F XML carries <device id="zv300"> on fw 01.00.1000 (live transcript);
+  // TODO: confirm hs.device on live N3 fw 01.00.0900 hardware (opts.isN3 overrides).
+  const useN3 = opts.isN3 ? opts.isN3({ device: hsDevice, firmware: fwVersion }) : isN3Device(hsDevice);
+  let cmdId: number | null;
+  if (useN3) {
+    const n3 = firmware.n3_adb;
+    const pkt = blackboxCommandFrame();
+    log(`enabling ADB (N3 blackbox 0x${n3.cmd_set.toString(16)}/0x${n3.cmd_id.toString(16)})…`);
+    cmdId = await sendUntilGone(usb, d, live, [pkt], 5000);
+  } else {
+    const plan = enablePlan(fw.adbCmdId, opts.allowScan ? firmware.scan_cmd_ids : []);
+    log(`enabling ADB (cmd_id 0x${fw.adbCmdId.toString(16)})…`);
+    cmdId = await sendUntilGone(usb, d, live, [plan.enable], 5000);
+    if (cmdId === null && opts.allowScan && plan.candidates.length) {
+      log("no switch; scanning other cmd_ids (Developer mode)…");
+      cmdId = await sendUntilGone(usb, d, live, plan.candidates, 0);
+    }
   }
   try { await d.close(); } catch { /* re-enumerating */ }
   if (cmdId === null) throw new Error("the goggles did not switch to ADB");

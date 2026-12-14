@@ -1,6 +1,7 @@
 // DUML framing and the ADB-enable packets (pure, no I/O). Ported from toolya's
 // Rust core; the CRC tables are generated (CRC-8/MAXIM, CRC-16/KERMIT shape
 // with DJI's seeds) and checked against the original test vectors.
+import { firmware } from "./contract.ts";
 
 const T8 = (() => {
   const t = new Uint8Array(256);
@@ -55,6 +56,39 @@ export function frame(body: Uint8Array | number[]): Uint8Array {
 
 export function makePkt(dst: number, cmdSet: number, cmdId: number, payload: number[], ack: number, seq: number): Uint8Array {
   return frame([HOST, dst, seq & 0xff, (seq >> 8) & 0xff, ack, cmdSet, cmdId, ...payload]);
+}
+
+/** True when the DUML handshake <device id="…"> names a Goggles N3 (zv300). */
+export function isN3Device(device?: string): boolean {
+  return !!device && firmware.n3_adb.device_ids.includes(device.toLowerCase());
+}
+
+/** Encode the N3 dji_blackbox 19/31 payload: 01 02 00 <len> "foo;<cmd>" 00.
+ *  Rejects NUL, UTF-8 byte lengths over the 1-byte cap (254), and commands outside the allowlist. */
+export function blackboxCommandPayload(cmd: string): Uint8Array {
+  const n3 = firmware.n3_adb;
+  if (cmd.includes("\0")) throw new RangeError("blackbox command must not contain NUL");
+  const client = new TextEncoder().encode(n3.command_prefix + cmd);
+  if (client.length > n3.max_client_bytes)
+    throw new RangeError(`blackbox client string exceeds ${n3.max_client_bytes} bytes (${client.length})`);
+  if (!n3.allowed_commands.includes(cmd))
+    throw new Error(`blackbox command not allowed: ${cmd}`);
+  const out = new Uint8Array(n3.payload_prefix.length + 1 + client.length + 1);
+  out.set(n3.payload_prefix, 0);
+  out[n3.payload_prefix.length] = client.length;
+  out.set(client, n3.payload_prefix.length + 1);
+  out[out.length - 1] = 0x00;
+  return out;
+}
+
+/** Build the N3 dji_blackbox 19/31 DUML frame (sender 0x0a -> 0x5d, type 0x40; 0x2a times out). */
+export function blackboxCommandFrame(
+  cmd: string = firmware.n3_adb.adb_command,
+  seq: number = firmware.n3_adb.seq,
+): Uint8Array {
+  const n3 = firmware.n3_adb;
+  const payload = blackboxCommandPayload(cmd);
+  return frame([n3.sender, n3.target, seq & 0xff, (seq >> 8) & 0xff, n3.cmd_type, n3.cmd_set, n3.cmd_id, ...payload]);
 }
 
 export interface DumlPort { iface: number; epOut: number; epIn: number }

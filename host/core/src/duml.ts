@@ -1,6 +1,7 @@
 // DUML framing and the ADB-enable packets (pure, no I/O). Ported from toolya's
 // Rust core; the CRC tables are generated (CRC-8/MAXIM, CRC-16/KERMIT shape
 // with DJI's seeds) and checked against the original test vectors.
+import { detectPlatform, firmware, type AdbBlackboxConfig } from "./contract.ts";
 
 const T8 = (() => {
   const t = new Uint8Array(256);
@@ -55,6 +56,42 @@ export function frame(body: Uint8Array | number[]): Uint8Array {
 
 export function makePkt(dst: number, cmdSet: number, cmdId: number, payload: number[], ack: number, seq: number): Uint8Array {
   return frame([HOST, dst, seq & 0xff, (seq >> 8) & 0xff, ack, cmdSet, cmdId, ...payload]);
+}
+
+const defaultBlackbox: AdbBlackboxConfig = firmware.platforms.zv300.adb_blackbox;
+
+/** True when the DUML handshake <device id="…"> names a Goggles N3 (zv300). */
+export function isN3Device(device?: string): boolean {
+  return detectPlatform(device) === "zv300";
+}
+
+/** Encode the N3 dji_blackbox 19/31 payload: 01 02 00 <len> "foo;<cmd>" 00.
+ *  Rejects NUL, UTF-8 byte lengths over the 1-byte cap (254), and commands outside the allowlist. */
+export function blackboxCommandPayload(cmd: string, cfg: AdbBlackboxConfig = defaultBlackbox): Uint8Array {
+  if (cmd.includes("\0")) throw new RangeError("blackbox command must not contain NUL");
+  const client = new TextEncoder().encode(cfg.command_prefix + cmd);
+  if (client.length > cfg.max_client_bytes)
+    throw new RangeError(`blackbox client string exceeds ${cfg.max_client_bytes} bytes (${client.length})`);
+  if (!cfg.allowed_commands.includes(cmd))
+    throw new Error(`blackbox command not allowed: ${cmd}`);
+  const out = new Uint8Array(cfg.payload_prefix.length + 1 + client.length + 1);
+  out.set(cfg.payload_prefix, 0);
+  out[cfg.payload_prefix.length] = client.length;
+  out.set(client, cfg.payload_prefix.length + 1);
+  out[out.length - 1] = 0x00;
+  return out;
+}
+
+/** Build the N3 dji_blackbox 19/31 DUML frame (sender 0x0a -> 0x5d, type 0x40; 0x2a times out). */
+export function blackboxCommandFrame(
+  cmd?: string,
+  seq?: number,
+  cfg: AdbBlackboxConfig = defaultBlackbox,
+): Uint8Array {
+  const command = cmd ?? cfg.adb_command;
+  const sequence = seq ?? cfg.seq;
+  const payload = blackboxCommandPayload(command, cfg);
+  return frame([cfg.sender, cfg.target, sequence & 0xff, (sequence >> 8) & 0xff, cfg.cmd_type, cfg.cmd_set, cfg.cmd_id, ...payload]);
 }
 
 export interface DumlPort { iface: number; epOut: number; epIn: number }

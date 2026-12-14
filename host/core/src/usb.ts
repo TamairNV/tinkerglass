@@ -4,7 +4,7 @@
 // package's WebUSB implementation in Node. Sends the firmware's known cmd_id
 // only; the 0x60–0x6F scan of unknown commands needs allowScan (Developer mode).
 import { detectPlatform, device as contract, firmwareInfo, type FirmwareInfo } from "./contract.ts";
-import { enablePlan, parseHandshake, type DumlPort } from "./duml.ts";
+import { blackboxCommandFrame, enablePlan, parseHandshake, type DumlPort } from "./duml.ts";
 import { sleep } from "./device.ts";
 
 export interface EnableResult {
@@ -21,6 +21,8 @@ export interface EnableOpts {
   /** Called after the handshake; return false to stop before enabling. */
   confirmFirmware: (fw: FirmwareInfo) => Promise<boolean>;
   allowScan?: boolean;
+  /** Override platform detection (default: detectPlatform(hs.device) ?? contract.platform). */
+  platform?: string | ((hs: { device?: string; firmware?: string }) => string | null | undefined);
 }
 
 export class UsbClaimError extends Error {
@@ -153,7 +155,10 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
     if (claimed === 0) throw new UsbClaimError(claimErr);
     throw new Error("the goggles did not answer on any DUML interface — check the cable and that they are switched on");
   }
-  const platform = detectPlatform(hsDevice) ?? contract.platform;
+  const override = typeof opts.platform === "function"
+    ? opts.platform({ device: hsDevice, firmware: fwVersion })
+    : opts.platform;
+  const platform = override ?? detectPlatform(hsDevice) ?? contract.platform;
   const fw = firmwareInfo(fwVersion ?? null, platform);
   log(`firmware ${fw.version ?? "unknown"} on ${fw.platform} (${fw.status})`);
   if (!(await opts.confirmFirmware(fw))) {
@@ -161,16 +166,23 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
     throw new Error("stopped before enabling ADB");
   }
 
-  if (fw.adbCmdId === null) {
+  let cmdId: number | null;
+  if (fw.adbBlackbox) {
+    const bb = fw.adbBlackbox;
+    const pkt = blackboxCommandFrame(bb.adb_command, bb.seq, bb);
+    log(`enabling ADB (blackbox 0x${bb.cmd_set.toString(16)}/0x${bb.cmd_id.toString(16)})…`);
+    cmdId = await sendUntilGone(usb, d, live, [pkt], 5000);
+  } else if (fw.adbCmdId !== null) {
+    const plan = enablePlan(fw.adbCmdId, opts.allowScan ? fw.scanCmdIds : []);
+    log(`enabling ADB (cmd_id 0x${fw.adbCmdId.toString(16)})…`);
+    cmdId = await sendUntilGone(usb, d, live, [plan.enable], 5000);
+    if (cmdId === null && opts.allowScan && plan.candidates.length) {
+      log("no switch; scanning other cmd_ids (Developer mode)…");
+      cmdId = await sendUntilGone(usb, d, live, plan.candidates, 0);
+    }
+  } else {
     try { await d.close(); } catch { /* ignore */ }
     throw new Error(`enabling ADB over DUML is not supported on ${fw.platform}`);
-  }
-  const plan = enablePlan(fw.adbCmdId, opts.allowScan ? fw.scanCmdIds : []);
-  log(`enabling ADB (cmd_id 0x${fw.adbCmdId.toString(16)})…`);
-  let cmdId = await sendUntilGone(usb, d, live, [plan.enable], 5000);
-  if (cmdId === null && opts.allowScan && plan.candidates.length) {
-    log("no switch; scanning other cmd_ids (Developer mode)…");
-    cmdId = await sendUntilGone(usb, d, live, plan.candidates, 0);
   }
   try { await d.close(); } catch { /* re-enumerating */ }
   if (cmdId === null) throw new Error("the goggles did not switch to ADB");

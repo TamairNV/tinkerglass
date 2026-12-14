@@ -14,12 +14,27 @@ interface FirmwareEntry {
   boot_start_note?: string;
 }
 
+export interface AdbBlackboxConfig {
+  sender: number;
+  target: number;
+  cmd_set: number;
+  cmd_id: number;
+  cmd_type: number;
+  seq: number;
+  payload_prefix: number[];
+  command_prefix: string;
+  max_client_bytes: number;
+  adb_command: string;
+  allowed_commands: string[];
+}
+
 interface PlatformFirmware {
   name?: string;
   latest: string | null;
   selinux_state?: string[];
   adb_cmd_id: number | null;
   scan_cmd_ids?: number[];
+  adb_blackbox?: AdbBlackboxConfig | null;
   firmware: Record<string, FirmwareEntry>;
 }
 
@@ -51,6 +66,7 @@ export interface FirmwareInfo {
   latest: string | null;         // latest supported formal version on this platform (null when none yet)
   adbCmdId: number | null;
   scanCmdIds: number[];
+  adbBlackbox: AdbBlackboxConfig | null;
   selinuxState: string[];
   selinuxEnforceOffset: number;
   /** whether init on this firmware reads our .rc (boot start possible) */
@@ -68,6 +84,7 @@ export function firmwareInfo(version: string | null, platform: string = device.p
     latest: p?.latest ?? null,
     adbCmdId: p?.adb_cmd_id ?? null,
     scanCmdIds: p?.scan_cmd_ids ?? [],
+    adbBlackbox: p?.adb_blackbox ?? null,
     selinuxState: p?.selinux_state ?? [],
     selinuxEnforceOffset: firmware.selinux_enforce_offset,
     bootStart: e?.boot_start === true,

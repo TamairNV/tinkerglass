@@ -35,9 +35,23 @@
       "latest": null,
       "$comment_selinux": "No physical selinux_state address is known for zv300 yet, so SELinux stays enforcing and requirePermissive refuses installs and starts.",
       "selinux_state": [],
-      "$comment_adb": "DUML 0x07/0x64 does not enable ADB on zv300; null refuses rather than sending Goggles 3 commands.",
+      "$comment_adb": "DUML 0x07/0x64 does not enable ADB on zv300; adb_cmd_id stays null and adb_blackbox is used instead.",
       "adb_cmd_id": null,
       "scan_cmd_ids": [],
+      "$comment_adb_blackbox": "Goggles N3 (zv300, fw 01.00.0900): dji_blackbox (0x5d) 19/31 ADB-enable frame. Only sender 0x0a is answered (0x2a times out). Reply payload: 0x00 ok, 0xe8 grep miss, 0xd7 busy, 0xe0 no handler.",
+      "adb_blackbox": {
+        "sender": 10,
+        "target": 93,
+        "cmd_set": 25,
+        "cmd_id": 49,
+        "cmd_type": 64,
+        "seq": 57344,
+        "payload_prefix": [1, 2, 0],
+        "command_prefix": "foo;",
+        "max_client_bytes": 254,
+        "adb_command": "sh /data/dji/boot-adb.sh",
+        "allowed_commands": ["sh /data/dji/boot-adb.sh"]
+      },
       "firmware": {
         "01.00.0900": {
           "status": "untested",

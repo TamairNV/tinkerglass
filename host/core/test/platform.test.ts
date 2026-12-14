@@ -91,6 +91,7 @@ test("firmware 01.00.0900 resolves to distinct entries on zv300 vs zv902", () =>
   assert.equal(g3.status, "untested");
   assert.equal(g3.latest, "01.00.1600");
   assert.equal(g3.adbCmdId, 100);
+  assert.equal(g3.adbBlackbox, null);
   assert.deepEqual(g3.selinuxState, ["0x17b6648", "0x17e6888"]);
   assert.equal(g3.bootStart, false);
   assert.match(g3.bootStartNote ?? "", /01\.00\.1600/);
@@ -99,6 +100,7 @@ test("firmware 01.00.0900 resolves to distinct entries on zv300 vs zv902", () =>
   assert.equal(n3.status, "untested");
   assert.equal(n3.latest, null);
   assert.equal(n3.adbCmdId, null);
+  assert.equal(n3.adbBlackbox?.cmd_id, 49);
   assert.deepEqual(n3.scanCmdIds, []);
   assert.deepEqual(n3.selinuxState, []);
   assert.equal(n3.bootStart, false);

@@ -13,7 +13,10 @@ export function firmwareWarning(fw: FirmwareInfo | null, connected: boolean, enf
   if (!connected || !fw || fw.status === "supported") return null;
   return {
     title: fw.version ? `Untested firmware ${fw.version}` : "Unknown firmware",
-    body: `tinkerglass is tested on firmware ${fw.latest} only. Mods may crash the goggles' menu (it comes back by itself) ` +
-      `or not work at all. Updating the goggles to ${fw.latest} with DJI Fly is the safe choice.`,
+    body: fw.latest
+      ? `tinkerglass is tested on firmware ${fw.latest} only. Mods may crash the goggles' menu (it comes back by itself) ` +
+        `or not work at all. Updating the goggles to ${fw.latest} with DJI Fly is the safe choice.`
+      : `tinkerglass has no tested firmware on ${fw.platform} yet. Mods may crash the goggles' menu (it comes back by itself) ` +
+        `or not work at all.`,
   };
 }

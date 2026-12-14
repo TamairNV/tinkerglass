@@ -172,7 +172,7 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
   if (sel.bootStart && !ram && !opts.firmware.bootStart)
     log(`this firmware has no known boot trigger (${opts.firmware.bootStartNote ?? "untested"}); installing without boot start`);
   if (ram && sel.bootStart) log("a RAM install cannot start at boot; installing without boot start");
-  const plan = await makePlan(bundle, { ...sel, bootStart }, opts.firmware.version);
+  const plan = await makePlan(bundle, { ...sel, bootStart }, opts.firmware.version, opts.firmware.platform);
   if (opts.firmware.version === null && plan.mods.some((mod) => mod.manifest.schema === 3))
     throw new Error("cannot install schema 3 mods without a known firmware version");
   for (const w of plan.warnings) log(`warning: ${w}`);

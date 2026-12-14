@@ -17,6 +17,12 @@ export class FakeGoggles implements Device {
   switchable = true;
   /** the mode at each `runcon` (the switch into the boot domain is denied under enforcing) */
   readonly runconModes: string[] = [];
+  /** Android properties returned by `getprop <key>` (defaults to Goggles 3 fw 01.00.1600). */
+  props: Record<string, string> = {
+    "ro.product.device": "e3t_zv902",
+    "ro.product.name": "e3t_zv902",
+    "ro.dji.build.version": "10.00.67.17",
+  };
   constructor(readonly root: string) {}
 
   /** /vendor/x, /data/x, /system/x → <root>/vendor/x … (not /proc, /sys, /dev). */
@@ -39,7 +45,8 @@ export class FakeGoggles implements Device {
       if (this.switchable) this.selinux = "Permissive";
       return { out: "", code: 0 };
     }
-    if (/^getprop ro\.dji\.build\.version/.test(cmd)) return { out: "10.00.67.17\n", code: 0 };
+    const gp = /^getprop\s+(\S+)$/.exec(cmd.trim());
+    if (gp) return { out: `${this.props[gp[1]] ?? ""}\n`, code: 0 };
     if (/^setprop /.test(cmd)) return { out: "", code: 0 };
     // the running tgd is the host build: report what the goggles would, the installed tgd
     if (/^sha256sum \/proc\/\d+\/exe/.test(cmd)) {

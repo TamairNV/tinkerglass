@@ -59,6 +59,9 @@ export function makePkt(dst: number, cmdSet: number, cmdId: number, payload: num
 
 export interface DumlPort { iface: number; epOut: number; epIn: number }
 
+// iface 4 (endpoints 0x04/0x85) answers DUML on real units; iface 1 is a fallback
+export const DUML_PORTS: DumlPort[] = [{ iface: 4, epOut: 4, epIn: 5 }, { iface: 1, epOut: 1, epIn: 1 }];
+
 export interface EnablePlan {
   handshake: Uint8Array[];
   initCount: number;
@@ -84,8 +87,7 @@ export function enablePlan(cmdId: number, scanIds: number[]): EnablePlan {
     enable: makePkt(WMS, CMDSET_WMS, cmdId, [0x01], 0x40, 0x2711),
     candidates: scanIds.filter((c) => c !== cmdId).map((c, i) => makePkt(WMS, CMDSET_WMS, c, [0x01], 0x40, 0x2712 + i)),
     expect: "</dji>",
-    // iface 4 (endpoints 0x04/0x85) answers DUML on real units; iface 1 is a fallback
-    ports: [{ iface: 4, epOut: 4, epIn: 5 }, { iface: 1, epOut: 1, epIn: 1 }],
+    ports: DUML_PORTS,
   };
 }
 

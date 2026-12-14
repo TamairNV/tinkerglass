@@ -10,7 +10,7 @@
 import { asset } from "$app/paths";
 import { bootStartState, type BootStartState } from "#core/bootstart.ts";
 import { readBundle, sha256Hex, type Bundle } from "#core/bundle.ts";
-import { firmwareFromBuild, firmwareInfo, type FirmwareInfo } from "#core/contract.ts";
+import { detectPlatform, device, firmwareFromBuild, firmwareInfo, type FirmwareInfo } from "#core/contract.ts";
 import { sleep, type Device } from "#core/device.ts";
 import { tgd, isHealthy, suspect, type TgdStatus } from "#core/tgd.ts";
 import { enterUsbMode, install, maybeEnterUsbMode, reloadSession, setBootStart, setSafeMode, startSession, uninstall, type SessionOpts, type SessionResult } from "#core/install.ts";
@@ -141,7 +141,7 @@ class App {
     this.devMode = on;
     store("tg.dev", on);
     if (!this.usb || !this.link && !this.dev) return;
-    if (on && !this.dev) void WebAdbDevice.connect(false, this.usb).then((d) => { this.dev = d; }, (e) => { this.error = String(e?.message ?? e); });
+    if (on && !this.dev) void WebAdbDevice.connect(false, this.usb, this.fw?.platform).then((d) => { this.dev = d; }, (e) => { this.error = String(e?.message ?? e); });
     else if (!on && this.dev && this.link) void this.releaseAdb();
   }
 
@@ -294,7 +294,7 @@ class App {
     const own = !this.dev;
     if (own) {
       this.log("connecting ADB for this step…");
-      const d = await WebAdbDevice.connect(false, this.usb ?? undefined);
+      const d = await WebAdbDevice.connect(false, this.usb ?? undefined, this.fw?.platform);
       if (!this.link) this.adopt(d);
       else this.dev = d;
     }
@@ -354,7 +354,7 @@ class App {
         // they re-enumerate within a few seconds; look twice a second
         for (let i = 0; i < 30 && !dev; i++) {
           await sleep(500);
-          try { if (await grantedAdbDevice()) dev = await WebAdbDevice.connect(false); } catch { /* settling */ }
+          try { if (await grantedAdbDevice()) dev = await WebAdbDevice.connect(false, undefined, this.fw?.platform); } catch { /* settling */ }
         }
         if (!dev) { this.needClick = true; this.screen = "start"; this.log("click Connect again to choose the goggles in ADB mode"); return; }
       }
@@ -368,7 +368,7 @@ class App {
 
   /** Second click after enabling (some systems need a fresh permission). */
   pickDevice = () => this.guard("Connecting", async () => {
-    this.dev = await WebAdbDevice.connect(true);
+    this.dev = await WebAdbDevice.connect(true, undefined, this.fw?.platform);
     this.needClick = false;
     this.screen = "connecting";
     try { await this.afterConnect(); } catch (e) { this.screen = "start"; throw e; }
@@ -393,7 +393,10 @@ class App {
     }
     connection.connected = true;
     this.startHealth();
-    if (!this.fw?.version && this.status?.build.current) this.setFw(firmwareInfo(firmwareFromBuild(this.status.build.current)));
+    if (!this.fw?.version && this.status?.build.current) {
+      const platform = this.fw?.platform ?? detectPlatform(this.status.build.current) ?? device.platform;
+      this.setFw(firmwareInfo(firmwareFromBuild(this.status.build.current, platform), platform));
+    }
     await this.loadBundle();
     this.screen = this.status?.installed ? "overview" : "install";
     return true;
@@ -573,7 +576,7 @@ class App {
   install = (mods: string[], opts: { ram: boolean; downgrade?: boolean }) => {
     const update = !!this.status?.installed && !opts.ram;
     return this.guard(opts.ram ? "Trying" : opts.downgrade ? "Downgrading" : update ? "Updating" : "Installing", () => this.withAdb(async () => {
-      const fw = this.fw ?? firmwareInfo(null);
+      const fw = this.fw ?? this.dev?.firmware ?? firmwareInfo(null);
       if (fw.status !== "supported" && !this.fwAccepted && !(await this.askFirmware(fw, "install"))) return;
       const bundle = await this.loadBundle();
       this.op = {
@@ -700,7 +703,7 @@ class App {
       await cur?.close().catch(() => {});
       cur = null;
       const c = await Promise.race([
-        WebAdbDevice.connect(false, expected),
+        WebAdbDevice.connect(false, expected, this.fw?.platform),
         sleep(10_000).then((): never => { throw new Error("no answer within 10 s"); }),
       ]);
       cur = c;
@@ -803,7 +806,7 @@ class App {
   /** Mods to preselect: what is installed, else the bundle's defaults. */
   selection(): string[] {
     const inst = (this.status?.mods ?? []).filter((m) => m.kind !== "core").map((m) => m.id);
-    return inst.length ? inst : this.bundle ? defaultSelection(this.bundle) : [];
+    return inst.length ? inst : this.bundle ? defaultSelection(this.bundle, this.fw?.platform) : [];
   }
 
   /** Let go of the USB connection, nothing else: no command goes to the goggles, the mods and

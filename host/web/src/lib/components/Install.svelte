@@ -3,16 +3,18 @@
   // one primary action, Install. "Try" (until the goggles restart) is the secondary one; on
   // previews it is also offered over an installed version.
   import { app } from "#web/app.svelte.ts";
-  import { isAlpha, isCore, modMaturity, requiredIds, supportsFirmware, type Manifest } from "#core/mod/manifest.ts";
+  import { isAlpha, isCore, modMaturity, requiredIds, supportsFirmware, supportsPlatform, type Manifest } from "#core/mod/manifest.ts";
   import { device } from "#core/contract.ts";
   import { IS_DEV, PREVIEW_PR, SOURCE } from "#web/site.ts";
   import Icon, { type IconName } from "./Icon.svelte";
 
   const preview = SOURCE === "preview";
 
+  const platform = $derived(app.fw?.platform ?? device.platform);
   const mods = $derived(
     (app.bundle?.meta.mods ?? []).filter((m) =>
-      !isCore(m.manifest.id) && (app.devMode || PREVIEW_PR !== undefined || !isAlpha(m.manifest))),
+      !isCore(m.manifest.id) && supportsPlatform(m.manifest, platform)
+      && (app.devMode || PREVIEW_PR !== undefined || !isAlpha(m.manifest))),
   );
   let chosen = $state<string[]>(app.selection());
   /** What the chosen mods require (the install adds it whatever its box says): id → the name of a mod that needs it */
@@ -102,8 +104,8 @@
                 {#if modMaturity(x) !== "stable"}<span class="pill warn">{modMaturity(x).toUpperCase()}</span>{/if}</span>
               <span class="muted small">{x.summary}</span>
               {#if needed}<span class="small">Required by {needed}: installed with it.</span>{/if}
-              {#if x.schema === 3 && (!app.fw?.version || !supportsFirmware(x, device.platform, app.fw.version))}
-                <span class="small warn">Requires platform / firmware: {Object.entries(x.platforms).map(([platform, range]) => `${platform} ${range}`).join(", ")}.</span>
+              {#if x.schema === 3 && (!app.fw?.version || !supportsFirmware(x, platform, app.fw.version))}
+                <span class="small warn">Requires platform / firmware: {Object.entries(x.platforms).map(([p, range]) => `${p} ${range}`).join(", ")}.</span>
               {:else if x.schema === 2 && x.firmware && app.fw?.status === "supported" && app.fw.version && !x.firmware.includes(app.fw.version)}
                 <span class="small warn">Tested on firmware {x.firmware.join(", ")} only.</span>
               {/if}

@@ -3,7 +3,7 @@
 // WebUSB client). Works with navigator.usb in the browser and with the `usb`
 // package's WebUSB implementation in Node. Sends the firmware's known cmd_id
 // only; the 0x60–0x6F scan of unknown commands needs allowScan (Developer mode).
-import { device as contract, firmware, firmwareInfo, type FirmwareInfo } from "./contract.ts";
+import { detectPlatform, device as contract, firmwareInfo, type FirmwareInfo } from "./contract.ts";
 import { enablePlan, parseHandshake, type DumlPort } from "./duml.ts";
 import { sleep } from "./device.ts";
 
@@ -129,9 +129,10 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
     return { alreadyEnabled: true, firmware: firmwareInfo(null), deviceName: d.productName };
   }
 
-  const probe = enablePlan(firmware.adb_cmd_id, []);
+  const probe = enablePlan(0, []);
   let live: Pipe | undefined;
   let fwVersion: string | undefined;
+  let hsDevice: string | undefined;
   let claimed = 0;
   let claimErr: string | undefined;
   for (const pipe of resolvePipes(d, probe.ports)) {
@@ -143,6 +144,7 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
     log("handshake…");
     const hs = parseHandshake(await handshake(d, pipe, probe.handshake, probe.initCount));
     fwVersion ??= hs.firmware;
+    hsDevice ??= hs.device;
     if (hs.ok) { live = pipe; break; }
     try { await d.releaseInterface(pipe.iface); } catch { /* ignore */ }
   }
@@ -151,14 +153,19 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
     if (claimed === 0) throw new UsbClaimError(claimErr);
     throw new Error("the goggles did not answer on any DUML interface — check the cable and that they are switched on");
   }
-  const fw = firmwareInfo(fwVersion ?? null);
-  log(`firmware ${fw.version ?? "unknown"} (${fw.status})`);
+  const platform = detectPlatform(hsDevice) ?? contract.platform;
+  const fw = firmwareInfo(fwVersion ?? null, platform);
+  log(`firmware ${fw.version ?? "unknown"} on ${fw.platform} (${fw.status})`);
   if (!(await opts.confirmFirmware(fw))) {
     try { await d.close(); } catch { /* ignore */ }
     throw new Error("stopped before enabling ADB");
   }
 
-  const plan = enablePlan(fw.adbCmdId, opts.allowScan ? firmware.scan_cmd_ids : []);
+  if (fw.adbCmdId === null) {
+    try { await d.close(); } catch { /* ignore */ }
+    throw new Error(`enabling ADB over DUML is not supported on ${fw.platform}`);
+  }
+  const plan = enablePlan(fw.adbCmdId, opts.allowScan ? fw.scanCmdIds : []);
   log(`enabling ADB (cmd_id 0x${fw.adbCmdId.toString(16)})…`);
   let cmdId = await sendUntilGone(usb, d, live, [plan.enable], 5000);
   if (cmdId === null && opts.allowScan && plan.candidates.length) {

@@ -83,7 +83,7 @@ export class AdbDevice implements Device {
 
 /** The one connected goggle (or the one named by --serial / $ANDROID_SERIAL), made permissive
  *  where the firmware allows it (selinux.ts). */
-export async function connectDevice(serial?: string): Promise<AdbDevice> {
+export async function connectDevice(serial?: string, platformHint?: string): Promise<AdbDevice> {
   if (!adbAvailable()) throw new Error("adb not found: install Android platform-tools (or set $ADB)");
   const want = serial ?? process.env.ANDROID_SERIAL;
   const devs = (await adbDevices()).filter((d) => d.state === "device");
@@ -91,7 +91,7 @@ export async function connectDevice(serial?: string): Promise<AdbDevice> {
   if (!want && !devs.length) throw new Error("no ADB device: connect the goggles and run ./tg adb to enable ADB");
   if (!want && devs.length > 1) throw new Error(`several ADB devices (${devs.map((d) => d.serial).join(", ")}): use --serial`);
   const dev = new AdbDevice(want ?? devs[0].serial);
-  await connected(dev);
+  await connected(dev, platformHint);
   if (!dev.permissive) process.stderr.write(`warning: ${stayedEnforcing(dev.firmware)}\n`);
   return dev;
 }

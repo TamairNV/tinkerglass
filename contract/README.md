@@ -6,7 +6,7 @@ mod uses goes in that mod's `contract.json` ([mod-contract.schema.json](mod-cont
 "A mod's own contract"), so a mod builds against the platform's SDK alone.
 
 - `device.json` — paths, file names, labels, the directory tree (mode + label per class), init services, limits, keys (as the UI reads them), USB ids.
-- `firmware.json` — the kernel and DUML values used on every firmware (SELinux addresses, the ADB `cmd_id`) at the top, and per formal version only what was verified there; a firmware without an entry gets no boot start. C gets the SELinux part only.
+- `firmware.json` — shared SELinux struct layout at the top, and per platform (`zv902`, `zv300`) its SELinux addresses, DUML ADB `cmd_id`, and verified formal versions; a firmware without an entry gets no boot start. C gets the SELinux part only.
 - [`mod.schema.json`](mod.schema.json) — authoring schema for schema 3 mods and legacy schema 2 modules. Runtime validation also checks SemVer ranges and cross-field relationships. Set `$schema` in a manifest to a local path to enable editor validation.
 - [`release.schema.json`](release.schema.json) — schema for mod release archive `release.json` metadata. Its required `"schema": 1` is the release format version, independent of the embedded manifest's schema version. Runtime validation also checks the archive contents, SDK compatibility and cross-field relationships.
 - [`mod-contract.schema.json`](mod-contract.schema.json) — schema for a mod's own `contract.json`; `./tg dev build` generates `gen/tg_<id>_contract.h` in the mod's directory from it and refuses a name the platform header defines.

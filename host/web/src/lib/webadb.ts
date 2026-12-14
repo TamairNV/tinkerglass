@@ -93,20 +93,22 @@ export class WebAdbDevice implements Device {
   /** set by selinux.ts `connected`; unset again while a reconnect has not finished it */
   firmware?: FirmwareInfo;
   permissive = true;
+  private platformHint?: string;
 
-  private constructor(adb: Adb, serial: string, usb: USBDevice) {
+  private constructor(adb: Adb, serial: string, usb: USBDevice, platformHint?: string) {
     this.adb = adb;
     this.usb = usb;
     this.label = `USB ${serial}`;
+    this.platformHint = platformHint;
   }
 
   /** Connect to a granted device, or ask the user to pick one (needs a click). */
-  static async connect(pick: boolean, expected?: USBDevice): Promise<WebAdbDevice> {
+  static async connect(pick: boolean, expected?: USBDevice, platformHint?: string): Promise<WebAdbDevice> {
     let d = await grantedAdbDevice(expected);
     if (!d && pick && !expected) d = await manager().requestDevice({ filters });
     if (!d) throw new Error(expected ? "the connected goggles are not in ADB mode" : "no goggles in ADB mode");
-    const dev = new WebAdbDevice(await open(d), d.serial, d.raw);
-    try { await connected(dev); } catch (e) { await dev.close(); throw e; }
+    const dev = new WebAdbDevice(await open(d), d.serial, d.raw, platformHint);
+    try { await connected(dev, platformHint); } catch (e) { await dev.close(); throw e; }
     return dev;
   }
 
@@ -170,7 +172,7 @@ export class WebAdbDevice implements Device {
         } catch (e) { last = e; await sleep(1000); continue; /* still settling */ }
         // a half-set-up connection would pass later status reads and never be set up again:
         // close it and set up a new one (adbd may still be settling)
-        try { await connected(this); return; } catch (e) { last = e; await this.close(); }
+        try { await connected(this, this.platformHint); return; } catch (e) { last = e; await this.close(); }
       }
       await sleep(1000);
     }

@@ -250,9 +250,11 @@ export const modMaturity = (manifest: Manifest): ModMaturity =>
   manifest.schema === 3 ? manifest.maturity ?? "stable" : manifest.experimental ? "alpha" : "stable";
 /** "01.00.1600" → "1.0.1600": firmware versions carry leading zeros SemVer forbids. */
 const firmwareSemver = (version: string) => version.split(".").map((part) => String(Number(part))).join(".");
+export const supportsPlatform = (manifest: Manifest, platform: string): boolean =>
+  manifest.schema === 3 ? Object.hasOwn(manifest.platforms, platform) : true;
 export const supportsFirmware = (manifest: Manifest, platform: string, version: string): boolean =>
   manifest.schema === 3
-    ? Object.hasOwn(manifest.platforms, platform) && satisfies(firmwareSemver(version), manifest.platforms[platform])
+    ? supportsPlatform(manifest, platform) && satisfies(firmwareSemver(version), manifest.platforms[platform])
     : !manifest.firmware || manifest.firmware.includes(version);
 export const isAlpha = (manifest: Manifest) => modMaturity(manifest) === "alpha";
 export const isExperimental = (manifest: Manifest) => ["alpha", "beta"].includes(modMaturity(manifest));

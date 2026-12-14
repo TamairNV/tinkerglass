@@ -114,7 +114,7 @@ export function genHeader(): string {
 }
 
 function selinuxDefines(): string[] {
-  const addrs = firmware.selinux_state;
+  const addrs = [...new Set(Object.values(firmware.platforms).flatMap((p) => p.selinux_state ?? []))];
   const hex = (v: string) => { if (!/^0x[0-9a-f]+$/i.test(v)) throw new Error(`contract firmware: bad address ${v}`); return `${v}u`; };
   return [
     "/* SELinux: physical addresses of the kernel's selinux_state (tried on any firmware), the",

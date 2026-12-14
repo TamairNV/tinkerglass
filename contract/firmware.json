@@ -1,29 +1,53 @@
 {
-  "$comment": "Firmware support matrix. The values at the top are used on every firmware, known or not. Keys under firmware are the formal versions the goggles report in the DUML handshake; an entry holds only what was verified on that version on a live device, never from a dump. untested: reported working elsewhere (ADB root only), build unknown. A firmware without an entry gets no boot start.",
-  "latest": "01.00.1600",
-  "$comment_selinux": "Physical addresses of the kernel's selinux_state, all tried on any firmware: the enforce byte (address + selinux_enforce_offset) is written only where the 32-bit word is one of selinux_signature (initialized, enforcing or permissive), so a wrong address writes nothing and one found on a new kernel is simply added.",
-  "selinux_state": ["0x17b6648", "0x17e6888"],
+  "$comment": "Firmware support matrix, per platform (DJI internal id, matching mod.json platforms). Shared SELinux struct layout sits at the top; each platform holds its own SELinux addresses, DUML ADB command and verified formal firmware versions (reported in the DUML handshake). An entry under firmware holds only what was verified on that version on a live device, never from a dump. untested: reported working elsewhere (ADB root only), build unknown. A firmware without an entry gets no boot start.",
+  "$comment_selinux": "Layout of the kernel's selinux_state struct shared across kernels; each platform lists its physical addresses, and the enforce byte (address + selinux_enforce_offset) is written only where the 32-bit word is one of selinux_signature (initialized, enforcing or permissive), so a wrong address writes nothing.",
   "selinux_enforce_offset": 1,
   "selinux_signature": ["0x01000100", "0x01000000"],
-  "$comment_adb": "adb_cmd_id: the DUML command that enables ADB; scan_cmd_ids: what the host tries next when it does not (Developer mode).",
-  "adb_cmd_id": 100,
-  "scan_cmd_ids": [100, 101, 102, 99, 103, 96, 97, 98, 104, 105, 106, 107, 108, 109, 110, 111],
-  "firmware": {
-    "01.00.1600": {
-      "status": "supported",
-      "build": "10.00.67.17",
-      "boot_start": true,
-      "boot_start_note": "init never reads an rc from writable storage, but upgrade_test's saved-command hook runs a fixed line from /cache/upgrade_test on every normal boot; that line sets ctl.loadrc, which makes init parse /vendor/tinkerglass/boot.rc in RAM. Boot start stays off until `tg boot on`."
+  "platforms": {
+    "zv902": {
+      "name": "DJI Goggles 3",
+      "latest": "01.00.1600",
+      "selinux_state": ["0x17b6648", "0x17e6888"],
+      "$comment_adb": "adb_cmd_id: the DUML command that enables ADB; scan_cmd_ids: what the host tries next when it does not (Developer mode).",
+      "adb_cmd_id": 100,
+      "scan_cmd_ids": [100, 101, 102, 99, 103, 96, 97, 98, 104, 105, 106, 107, 108, 109, 110, 111],
+      "firmware": {
+        "01.00.1600": {
+          "status": "supported",
+          "build": "10.00.67.17",
+          "boot_start": true,
+          "boot_start_note": "init never reads an rc from writable storage, but upgrade_test's saved-command hook runs a fixed line from /cache/upgrade_test on every normal boot; that line sets ctl.loadrc, which makes init parse /vendor/tinkerglass/boot.rc in RAM. Boot start stays off until `tg boot on`."
+        },
+        "01.00.1500": {
+          "status": "untested",
+          "boot_start": false,
+          "boot_start_note": "the boot hook is verified on 01.00.1600 only"
+        },
+        "01.00.0900": {
+          "status": "untested",
+          "boot_start": false,
+          "boot_start_note": "the boot hook is verified on 01.00.1600 only"
+        }
+      }
     },
-    "01.00.1500": {
-      "status": "untested",
-      "boot_start": false,
-      "boot_start_note": "the boot hook is verified on 01.00.1600 only"
-    },
-    "01.00.0900": {
-      "status": "untested",
-      "boot_start": false,
-      "boot_start_note": "the boot hook is verified on 01.00.1600 only"
+    "zv300": {
+      "name": "DJI Goggles N3",
+      "latest": null,
+      "$comment_selinux": "No physical selinux_state address is known for zv300 yet, so SELinux stays enforcing and requirePermissive refuses installs and starts.",
+      "selinux_state": [],
+      "$comment_adb": "DUML 0x07/0x64 does not enable ADB on zv300; null refuses rather than sending Goggles 3 commands.",
+      "adb_cmd_id": null,
+      "scan_cmd_ids": [],
+      "firmware": {
+        "01.00.0900": {
+          "status": "untested",
+          "$comment_build": "build from analog-n3 (mods/manifest.toml, findings/root-and-security/selinux-and-injection.md); confirm on a live unit (kit test S1).",
+          "build": "10.00.59.41",
+          "incremental": "29024",
+          "boot_start": false,
+          "boot_start_note": "no boot hook is verified on zv300"
+        }
+      }
     }
   }
 }

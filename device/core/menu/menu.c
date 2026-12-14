@@ -48,6 +48,7 @@
 
 #include "tg.h"
 #include "tg_request.h"
+#include "tg_sym.h"
 
 TG_MOD("core.menu");
 
@@ -425,8 +426,27 @@ static void inject(void *self, void *menudata, int add_stock) {
 }
 
 __attribute__((visibility("default")))
+void MxBindableAbstractMenu_Reload(void *self);
+
+/* On N3 libew_gls.so is dlopen'd RTLD_LOCAL (possibly after tg_mod_init), so resolve lazily
+ * on first Reload as well as at init. */
+static void resolve_ew(void) {
+    if (!g_orig_reload) g_orig_reload = (reload_fn)tg_sym_next("MxBindableAbstractMenu_Reload", (const void *)MxBindableAbstractMenu_Reload);
+    if (!g_more_menu_vmt) g_more_menu_vmt = tg_sym("__vmt_DuThemedControlsMoreMenu");
+    if (!g_add_item) g_add_item = (add_item_fn)tg_sym("MxBindableAbstractMenu_AddItemFromData");
+    if (!g_postreload) g_postreload = (postreload_fn)tg_sym("MxBindableAbstractMenu_Postreload");
+    if (!g_set_noi) g_set_noi = (set_noi_fn)tg_sym("CoreVerticalList_OnSetNoOfItems");
+    if (!g_new_str) g_new_str = (new_str_fn)tg_sym("EwNewStringAnsi");
+    if (!g_create_bmp) g_create_bmp = (create_bmp_fn)tg_sym("EwCreateBitmap");
+    if (!g_lock_bmp) g_lock_bmp = (lock_bmp_fn)tg_sym("EwLockBitmap");
+    if (!g_unlock_bmp) g_unlock_bmp = (unlock_bmp_fn)tg_sym("EwUnlockBitmap");
+    if (!g_new_obj) g_new_obj = (new_obj_fn)tg_sym("EwNewObjectIndirect");
+    if (!g_vmt_res_bmp) g_vmt_res_bmp = tg_sym("__vmt_ResourcesBitmap");
+}
+
+__attribute__((visibility("default")))
 void MxBindableAbstractMenu_Reload(void *self) {
-    if (!g_orig_reload) g_orig_reload = (reload_fn)dlsym(RTLD_NEXT, "MxBindableAbstractMenu_Reload");
+    if (!g_orig_reload || !g_more_menu_vmt) resolve_ew();
     if (!g_orig_reload) return;
     if (!g_more_menu_vmt || *(void **)self != g_more_menu_vmt) { g_orig_reload(self); return; }
     void *menudata = (void *)((unsigned long *)self)[73];
@@ -451,17 +471,7 @@ void MxBindableAbstractMenu_Reload(void *self) {
 __attribute__((visibility("default")))
 int tg_mod_init(const tg_host *host) {
     H = host;
-    g_orig_reload = (reload_fn)dlsym(RTLD_NEXT, "MxBindableAbstractMenu_Reload");
-    g_more_menu_vmt = dlsym(RTLD_DEFAULT, "__vmt_DuThemedControlsMoreMenu");
-    g_add_item = (add_item_fn)dlsym(RTLD_DEFAULT, "MxBindableAbstractMenu_AddItemFromData");
-    g_postreload = (postreload_fn)dlsym(RTLD_DEFAULT, "MxBindableAbstractMenu_Postreload");
-    g_set_noi = (set_noi_fn)dlsym(RTLD_DEFAULT, "CoreVerticalList_OnSetNoOfItems");
-    g_new_str = (new_str_fn)dlsym(RTLD_DEFAULT, "EwNewStringAnsi");
-    g_create_bmp = (create_bmp_fn)dlsym(RTLD_DEFAULT, "EwCreateBitmap");
-    g_lock_bmp = (lock_bmp_fn)dlsym(RTLD_DEFAULT, "EwLockBitmap");
-    g_unlock_bmp = (unlock_bmp_fn)dlsym(RTLD_DEFAULT, "EwUnlockBitmap");
-    g_new_obj = (new_obj_fn)dlsym(RTLD_DEFAULT, "EwNewObjectIndirect");
-    g_vmt_res_bmp = dlsym(RTLD_DEFAULT, "__vmt_ResourcesBitmap");
+    resolve_ew();
     if (!g_more_menu_vmt || !g_add_item || !g_new_str)
         TG_LOG(H, TG_WARN, "EW menu symbols missing (vmt %p add %p); entries will not show",
                g_more_menu_vmt, (void *)g_add_item);

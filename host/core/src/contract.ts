@@ -32,6 +32,9 @@ interface PlatformFirmware {
   name?: string;
   latest: string | null;
   selinux_state?: string[];
+  /** true: mods run correctly under enforcing SELinux (started from the dji_services domain), so an enforcing
+   *  device is not refused. For platforms with no known selinux_state address (N3). */
+  run_under_enforcing?: boolean;
   adb_cmd_id: number | null;
   scan_cmd_ids?: number[];
   adb_blackbox?: AdbBlackboxConfig | null;
@@ -68,6 +71,8 @@ export interface FirmwareInfo {
   scanCmdIds: number[];
   adbBlackbox: AdbBlackboxConfig | null;
   selinuxState: string[];
+  /** see PlatformFirmware.run_under_enforcing */
+  runUnderEnforcing: boolean;
   selinuxEnforceOffset: number;
   /** whether init on this firmware reads our .rc (boot start possible) */
   bootStart: boolean;
@@ -86,6 +91,7 @@ export function firmwareInfo(version: string | null, platform: string = device.p
     scanCmdIds: p?.scan_cmd_ids ?? [],
     adbBlackbox: p?.adb_blackbox ?? null,
     selinuxState: p?.selinux_state ?? [],
+    runUnderEnforcing: p?.run_under_enforcing === true,
     selinuxEnforceOffset: firmware.selinux_enforce_offset,
     bootStart: e?.boot_start === true,
     bootStartNote: e ? e.boot_start_note : "untested firmware",

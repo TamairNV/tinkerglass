@@ -69,6 +69,7 @@ export async function connected(dev: Device, platformHint?: string | null): Prom
  *  remount /vendor or write /cache), and while the mode is unknown. */
 export function requirePermissive(dev: Device): void {
   if (dev.permissive !== false) return;
+  if (dev.firmware?.runUnderEnforcing) return;   // N3: mods are built to run under enforcing
   throw new Error(dev.firmware ? stayedEnforcing(dev.firmware)
     : "the SELinux mode is not known: the ADB connection did not finish opening; reconnect");
 }

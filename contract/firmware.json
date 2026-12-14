@@ -33,8 +33,10 @@
     "zv300": {
       "name": "DJI Goggles N3",
       "latest": null,
-      "$comment_selinux": "No physical selinux_state address is known for zv300 yet, so SELinux stays enforcing and requirePermissive refuses installs and starts.",
+      "$comment_selinux": "No physical selinux_state address exists for zv300 (no route to flip enforce), so SELinux stays enforcing; see run_under_enforcing.",
       "selinux_state": [],
+      "$comment_run_under_enforcing": "Verified on a live unit (fw 0900): setenforce is denied from root adb and from dji_services, /sys/fs/selinux/enforce is unreadable, and /dev/mem refuses RAM (STRICT_DEVMEM), so the G3 devmem route cannot work. Mods are therefore started from the dji_services domain (via the blackbox 19/31 channel) and run under enforcing, as analog-n3 does.",
+      "run_under_enforcing": true,
       "$comment_adb": "DUML 0x07/0x64 does not enable ADB on zv300; adb_cmd_id stays null and adb_blackbox is used instead.",
       "adb_cmd_id": null,
       "scan_cmd_ids": [],
@@ -49,8 +51,9 @@
         "payload_prefix": [1, 2, 0],
         "command_prefix": "foo;",
         "max_client_bytes": 254,
-        "adb_command": "sh /data/dji/boot-adb.sh",
-        "allowed_commands": ["sh /data/dji/boot-adb.sh"]
+        "$comment_adb_command": "boot-adb.sh does not exist on fw 0900. The working enable runs the same toggle as OpenN3Display: restart adbd as root and bounce sys.usb.config THROUGH none (without the bounce the new config is not applied). The device drops off USB during the call, which is success. 207 bytes with foo;.",
+        "adb_command": "sh /data/dji/boot-adb.sh 2>/dev/null || (/system/bin/adb kill-server 2>/dev/null; setprop service.adb.root 1; setprop sys.usb.config none; sleep 1; setprop sys.usb.config rndis,mass_storage,bulk,acm,adb)",
+        "allowed_commands": ["sh /data/dji/boot-adb.sh 2>/dev/null || (/system/bin/adb kill-server 2>/dev/null; setprop service.adb.root 1; setprop sys.usb.config none; sleep 1; setprop sys.usb.config rndis,mass_storage,bulk,acm,adb)", "sh /data/dji/boot-adb.sh"]
       },
       "firmware": {
         "01.00.0900": {

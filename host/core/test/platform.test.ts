@@ -103,6 +103,7 @@ test("firmware 01.00.0900 resolves to distinct entries on zv300 vs zv902", () =>
   assert.equal(n3.adbBlackbox?.cmd_id, 49);
   assert.deepEqual(n3.scanCmdIds, []);
   assert.deepEqual(n3.selinuxState, []);
+  assert.equal(n3.runUnderEnforcing, true);
   assert.equal(n3.bootStart, false);
   assert.match(n3.bootStartNote ?? "", /zv300/);
 
@@ -130,7 +131,12 @@ test("N3 stays enforcing without running devmem and refuses permissive-only oper
 
   const msg = /^SELinux stays enforcing: zv300 firmware 01\.00\.0900 has no known selinux_state address; status, logs and the shell work, installing and starting the mods don't$/;
   assert.match(stayedEnforcing(dev.firmware), msg);
-  assert.throws(() => requirePermissive(dev), { message: msg });
+  // N3 runs its mods under enforcing (contract run_under_enforcing), so the gate lets it through.
+  assert.equal(dev.firmware?.runUnderEnforcing, true);
+  assert.doesNotThrow(() => requirePermissive(dev));
+  // A platform without the flag still refuses an enforcing device.
+  const g3enf = { ...dev, firmware: { ...dev.firmware!, runUnderEnforcing: false } };
+  assert.throws(() => requirePermissive(g3enf), { message: msg });
 });
 
 test("schema-3 mods without a zv300 key are not offered or installable on N3", async () => {

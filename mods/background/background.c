@@ -29,6 +29,9 @@
  *
  * Based on natartos' hook_bitmap (see NOTICE). SPDX-License-Identifier: AGPL-3.0-or-later
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -43,6 +46,7 @@
 
 #include "choice.h"
 #include "tg.h"
+#include "tg_sym.h"
 
 TG_MOD("background");
 
@@ -195,6 +199,13 @@ __attribute__((visibility("default"))) int openat64(int dirfd, const char *path,
     return do_openat(dirfd, path, flags | O_LARGEFILE, mode);
 }
 
+/* On N3 libew_gls.so is dlopen'd RTLD_LOCAL (possibly after tg_mod_init), so resolve lazily
+ * on config change as well as at init. */
+static void resolve_reload(void) {
+    if (!g_get_bitmap) g_get_bitmap = (get_bitmap_fn)tg_sym("ZV902Resources_GetBackgroundExternalBitmap");
+    if (!g_reload) g_reload = (reload_fn)tg_sym("DuBitmapExternBitmap_Reload");
+}
+
 /* on the UI thread (core.display's ui_post) */
 static void reload_on_ui(void *arg) {
     (void)arg;
@@ -225,7 +236,8 @@ __attribute__((visibility("default"))) void tg_mod_changed(int what) {
     pthread_mutex_unlock(&g_mu);
     if (same) return;
     log_choice(c);
-    if (!g_reload || !g_display || g_display->ui_post(reload_on_ui, NULL) < 0)
+    if (!g_get_bitmap || !g_reload) resolve_reload();
+    if (!g_get_bitmap || !g_reload || !g_display || g_display->ui_post(reload_on_ui, NULL) < 0)
         TG_LOG(H, TG_WARN, "background: cannot refresh the picture now; it shows after the next UI start");
 }
 
@@ -238,13 +250,11 @@ __attribute__((visibility("default"))) int tg_mod_init(const tg_host *host) {
     g_choice = decide();
     g_stamp = mine_stamp();
     log_choice(g_choice);
-    g_get_bitmap = (get_bitmap_fn)dlsym(RTLD_DEFAULT, "ZV902Resources_GetBackgroundExternalBitmap");
-    g_reload = (reload_fn)dlsym(RTLD_DEFAULT, "DuBitmapExternBitmap_Reload");
-    if (!g_get_bitmap) g_reload = NULL;
+    resolve_reload();
     g_display = H->service_get(TG_SERVICE_DISPLAY, 2);
-    if (!g_reload || !g_display)
+    if (!g_get_bitmap || !g_reload || !g_display)
         TG_LOG(H, TG_WARN, "background: no live refresh here (%s); a new choice shows after the next UI start",
-               g_reload ? "no ui_post" : "bitmap symbols missing");
+               (g_get_bitmap && g_reload) ? "no ui_post" : "bitmap symbols missing");
     __atomic_store_n(&g_ready, 1, __ATOMIC_RELEASE);
     return 0;
 }

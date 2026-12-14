@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <dlfcn.h>
 #include <stdio.h>
 
 #include "mdc.h"
 #include "tg_contract.h"
+#include "tg_sym.h"
 
 struct mdc_api mdc;
 
 static void *sym(const char *name, char *why, size_t n) {
-    void *p = dlsym(RTLD_DEFAULT, name);
+    void *p = tg_sym(name);
     if (!p) snprintf(why, n, "%s is missing from the DJI libraries (a different firmware?)", name);
     return p;
 }

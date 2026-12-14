@@ -21,10 +21,14 @@
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <dlfcn.h>
 #include <stdio.h>
 
 #include "tg.h"
+#include "tg_sym.h"
 #include "view.h"
 
 TG_MOD("aircraft_list");
@@ -38,7 +42,8 @@ typedef void *(*auto_fn)(void *ref, void *vmt);
 typedef int (*get_fn)(void *self);
 
 static const tg_host *H;
-static int g_active;                 /* tg_mod_init found DJI's data source */
+static int g_ready;                  /* tg_mod_init ran */
+static int g_active;                 /* DJI's data source was found */
 static unsigned g_hide;              /* view.h: bit i hides AL_TYPES[i] */
 static auto_fn g_auto;               /* EwGetAutoObject */
 static void *g_ds_ref, *g_ds_vmt;    /* DuStatusMenu::gUavSwitchDataSource */
@@ -47,15 +52,31 @@ static get_fn g_get;                 /* OnGetToSetUavType, first definition */
 
 /* The exported wrapper is preloaded into dji_glasses' children too, where tg_mod_init never ran:
  * resolve the real function lazily. */
-#define REAL(var, name) (var ? var : (var = (__typeof__(var))dlsym(RTLD_NEXT, name)))
+#define REAL(var, fn) (var ? var : (var = (__typeof__(var))tg_sym_next(#fn, (const void *)fn)))
 
 static int active(void) { return __atomic_load_n(&g_active, __ATOMIC_ACQUIRE); }
+
+/* On N3 libew_gls.so is dlopen'd RTLD_LOCAL (possibly after tg_mod_init), so resolve lazily
+ * on first At as well as at init. */
+static int resolve_ew(void) {
+    if (active()) return 1;
+    if (!__atomic_load_n(&g_ready, __ATOMIC_ACQUIRE)) return 0;
+    auto_fn a = g_auto ? g_auto : (auto_fn)tg_sym("EwGetAutoObject");
+    void *ref = g_ds_ref ? g_ds_ref : tg_sym("DuStatusMenugUavSwitchDataSource");
+    void *vmt = g_ds_vmt ? g_ds_vmt : tg_sym("__vmt_DuStatusMenuUavSwitchDataSource");
+    if (!a || !ref || !vmt) return 0;
+    g_auto = a;
+    g_ds_ref = ref;
+    g_ds_vmt = vmt;
+    __atomic_store_n(&g_active, 1, __ATOMIC_RELEASE);
+    return 1;
+}
 
 /* The row the radio mark is on, not +0x230: analog's OnGet wrapper puts the mark on ANALOG, and
  * keeping DJI's selection then lists a hidden aircraft without its mark. OnGet is a plain getter
  * (analog's answers from state Size set), so calling it from At neither recurses nor blocks. */
 static int marked_row(const char *ds) {
-    if (!g_get) g_get = (get_fn)dlsym(RTLD_DEFAULT, "DuStatusMenuUavSwitchDataSource_OnGetToSetUavType");
+    if (!g_get) g_get = (get_fn)tg_sym("DuStatusMenuUavSwitchDataSource_OnGetToSetUavType");
     return g_get ? g_get((void *)ds) : *(const int *)(ds + DS_SELECTED);
 }
 
@@ -68,8 +89,8 @@ static int row_hidden(int row) {
 
 __attribute__((visibility("default")))
 void *DuStatusMenuUavSwitchItemMenuDataSource_At(void *self, int row) {
-    if (!REAL(g_at, "DuStatusMenuUavSwitchItemMenuDataSource_At")) return NULL;
-    if (active() && row_hidden(row)) return NULL;   /* the radio group skips it */
+    if (!REAL(g_at, DuStatusMenuUavSwitchItemMenuDataSource_At)) return NULL;
+    if ((active() || resolve_ew()) && row_hidden(row)) return NULL;   /* the radio group skips it */
     return g_at(self, row);
 }
 
@@ -91,25 +112,22 @@ static void log_hide(unsigned hide) {
 }
 
 __attribute__((visibility("default"))) void tg_mod_changed(int what) {
-    if (!(what & TG_CHANGED_CONFIG) || !active()) return;
+    if (!(what & TG_CHANGED_CONFIG) || !__atomic_load_n(&g_ready, __ATOMIC_ACQUIRE)) return;
     unsigned hide = read_hide();
     if (hide == __atomic_load_n(&g_hide, __ATOMIC_RELAXED)) return;
     __atomic_store_n(&g_hide, hide, __ATOMIC_RELAXED);
-    log_hide(hide);
+    if (active()) log_hide(hide);
 }
 
 __attribute__((visibility("default")))
 int tg_mod_init(const tg_host *host) {
     H = host;
-    g_auto = (auto_fn)dlsym(RTLD_DEFAULT, "EwGetAutoObject");
-    g_ds_ref = dlsym(RTLD_DEFAULT, "DuStatusMenugUavSwitchDataSource");
-    g_ds_vmt = dlsym(RTLD_DEFAULT, "__vmt_DuStatusMenuUavSwitchDataSource");
-    if (!g_auto || !g_ds_ref || !g_ds_vmt) {
+    __atomic_store_n(&g_hide, read_hide(), __ATOMIC_RELAXED);
+    __atomic_store_n(&g_ready, 1, __ATOMIC_RELEASE);
+    if (!resolve_ew()) {
         TG_LOG(H, TG_WARN, "DJI's aircraft list not found; it stays complete");
         return 0;   /* harmless: the stock list, not a failed start */
     }
-    __atomic_store_n(&g_hide, read_hide(), __ATOMIC_RELAXED);
-    __atomic_store_n(&g_active, 1, __ATOMIC_RELEASE);
     log_hide(g_hide);
     return 0;
 }

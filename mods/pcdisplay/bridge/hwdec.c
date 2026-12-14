@@ -13,6 +13,9 @@
  * Every struct offset below comes from test_vdec; the log prints enough to
  * check them on the first device run.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -22,6 +25,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "bridge.h"
+#include "tg_sym.h"
 
 /* ---- descriptors (sizes/offsets from test_vdec_allocate_buffer) -------- */
 #define STRM_DESC_SZ   0x1c8
@@ -164,8 +168,8 @@ static int load_hal(int with_display) {
 #undef L
     void *av = dlsym(vc, "duss_hal_attach_vdec"), *dv = dlsym(vc, "duss_hal_detach_vdec");
     void *ai = dlsym(hh, "duss_hal_attach_ion_mem"), *di = dlsym(hh, "duss_hal_detach_ion_mem");
-    if (!ai) ai = dlsym(RTLD_DEFAULT, "duss_hal_attach_ion_mem");
-    if (!di) di = dlsym(RTLD_DEFAULT, "duss_hal_detach_ion_mem");
+    if (!ai) ai = tg_sym("duss_hal_attach_ion_mem");
+    if (!di) di = tg_sym("duss_hal_detach_ion_mem");
     if (!av || !dv || !ai || !di) { vlog("hwdec: attach/detach symbols missing"); return -1; }
     /* same device table test_vdec passes to duss_hal_initialize (NULL-terminated) */
     g_devs[0] = (hal_dev_t){ "/dev/vdec0", av, dv, NULL };

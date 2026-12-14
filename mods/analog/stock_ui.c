@@ -43,12 +43,13 @@
 #include "record.h"
 #include "stock_ui.h"
 #include "tg_request.h"
+#include "tg_sym.h"
 
 #define EXPORT __attribute__((visibility("default")))
 /* The children of dji_glasses have these preloaded too, so the real one is looked up at the first call */
-#define REAL(ret, name, ...) \
+#define REAL(ret, fn, ...) \
     static ret (*real)(__VA_ARGS__); \
-    if (!real) real = (ret (*)(__VA_ARGS__))dlsym(RTLD_NEXT, name)
+    if (!real) real = (ret (*)(__VA_ARGS__))tg_sym_next(#fn, (const void *)fn)
 
 /* MxNotificationNotification */
 #define LINE_CAPTION 0x48        /* for the line */
@@ -84,7 +85,7 @@ static char g_message[STOCK_UI_MESSAGE], g_message_next[STOCK_UI_MESSAGE];
 
 EXPORT void DuNotificationViewCapsule_UpdateCaption(void *self, void *note)
 {
-    REAL(void, "DuNotificationViewCapsule_UpdateCaption", void *, void *);
+    REAL(void, DuNotificationViewCapsule_UpdateCaption, void *, void *);
     void *ours[0x100 / sizeof(void *)] = { 0 };
     if (stock_ui_analog() && g_set_visible && CONNECTING(note)) {
         void *s = g_connecting && g_new_str ? g_new_str("Connecting to Analog") : NULL;
@@ -106,7 +107,7 @@ static const char *volatile g_why_next; /* for refuse_now() */
 
 EXPORT void DuNotificationViewToast_PopUpWithNotification(void *self, void *note)
 {
-    REAL(void, "DuNotificationViewToast_PopUpWithNotification", void *, void *);
+    REAL(void, DuNotificationViewToast_PopUpWithNotification, void *, void *);
     void *ours[0x100 / sizeof(void *)] = { 0 };
     if (g_refused && *(void **)self == g_toast_class && !stock_ui_analog()) {       /* the answer to a press goes first */
         if (g_new_str && (ours[NOTE_CAPTION / sizeof(void *)] = g_new_str(g_why))) note = ours;
@@ -121,7 +122,7 @@ static __thread int t_title;
 
 EXPORT void DuStatusMenuStatusMenuDataSource_onUavType(void *self, void *sender)
 {
-    REAL(void, "DuStatusMenuStatusMenuDataSource_onUavType", void *, void *);
+    REAL(void, DuStatusMenuStatusMenuDataSource_onUavType, void *, void *);
     t_title = stock_ui_analog();
     if (real) real(self, sender);
     t_title = 0;
@@ -129,7 +130,7 @@ EXPORT void DuStatusMenuStatusMenuDataSource_onUavType(void *self, void *sender)
 
 EXPORT void *DuUAVUAV__GetName(void *self)
 {
-    REAL(void *, "DuUAVUAV__GetName", void *);
+    REAL(void *, DuUAVUAV__GetName, void *);
     void *s = t_title && g_new_str ? g_new_str("ANALOG") : NULL;
     return s ? s : real ? real(self) : NULL;
 }
@@ -146,7 +147,7 @@ static void *g_channel_row;     /* UI thread: the data of the row that names the
 
 EXPORT void *MxContainerObjectList_At(void *list, int i)
 {
-    REAL(void *, "MxContainerObjectList_At", void *, int);
+    REAL(void *, MxContainerObjectList_At, void *, int);
     void *o = real ? real(list, i) : NULL;
     if (t_row) t_note = o;
     return o;
@@ -154,7 +155,7 @@ EXPORT void *MxContainerObjectList_At(void *list, int i)
 
 EXPORT void *DuStatusMenuStatusMenuDataSource_At(void *self, int i)
 {
-    REAL(void *, "DuStatusMenuStatusMenuDataSource_At", void *, int);
+    REAL(void *, DuStatusMenuStatusMenuDataSource_At, void *, int);
     static const void *const none[3];           /* a null ref: the picture's first frame, not the warning */
     t_note = NULL;
     t_row = stock_ui_analog();
@@ -190,7 +191,7 @@ static void open_channels(void *item, void *sender)
 
 EXPORT void MxBindableIndexedImageListItem_InitializeWithData(void *self, void *data)
 {
-    REAL(void, "MxBindableIndexedImageListItem_InitializeWithData", void *, void *);
+    REAL(void, MxBindableIndexedImageListItem_InitializeWithData, void *, void *);
     if (real) real(self, data);
     ew_slot *slot = (ew_slot *)((char *)self + LIST_ITEM_ACTIVATE);
     const int mine = slot->fn == (void *)open_channels;
@@ -200,7 +201,7 @@ EXPORT void MxBindableIndexedImageListItem_InitializeWithData(void *self, void *
 
 EXPORT int DuStatusMenuUavSwitchDataSource_OnGetToSetUavType(void *self)
 {
-    REAL(int, "DuStatusMenuUavSwitchDataSource_OnGetToSetUavType", void *);
+    REAL(int, DuStatusMenuUavSwitchDataSource_OnGetToSetUavType, void *);
     if (stock_ui_analog() && g_row >= 0) return g_row;
     return real ? real(self) : -1;
 }
@@ -216,7 +217,7 @@ static void *g_product, *g_product_class;
 
 EXPORT void DeviceMiscProductType_OnSetValue(void *self, int type)
 {
-    REAL(void, "DeviceMiscProductType_OnSetValue", void *, int);
+    REAL(void, DeviceMiscProductType_OnSetValue, void *, int);
     if (t_commit && stock_ui_analog() && g_auto_object && request_digital()) {
         g_type = type;
         __atomic_store_n(&g_type_waits, 1, __ATOMIC_RELEASE);
@@ -227,7 +228,7 @@ EXPORT void DeviceMiscProductType_OnSetValue(void *self, int type)
 
 EXPORT void DuStatusMenuUavSwitchDataSource_onCommit(void *self, void *box)
 {
-    REAL(void, "DuStatusMenuUavSwitchDataSource_onCommit", void *, void *);
+    REAL(void, DuStatusMenuUavSwitchDataSource_onCommit, void *, void *);
     t_commit = 1;
     if (real) real(self, box);
     t_commit = 0;
@@ -243,7 +244,7 @@ static void set_type(void *arg)
 static void watch_aircraft(void *root);
 EXPORT int CoreRoot__DoesNeedUpdate(void *root)     /* every round of the UI's loop; core.display does the same */
 {
-    REAL(int, "CoreRoot__DoesNeedUpdate", void *);
+    REAL(int, CoreRoot__DoesNeedUpdate, void *);
     __atomic_store_n(&g_root, root, __ATOMIC_RELAXED);
     watch_aircraft(root);
     return real ? real(root) : 0;
@@ -254,26 +255,26 @@ static int g_rec;                       /* UI thread: the sign is ours */
 
 EXPORT void DuOSDRecordIndicators_hideBothRec(void *self)
 {
-    REAL(void, "DuOSDRecordIndicators_hideBothRec", void *);
+    REAL(void, DuOSDRecordIndicators_hideBothRec, void *);
     if (real && !g_rec) real(self);
 }
 
 /* Record in the shortcut bar: grey and dead without an aircraft */
 EXPORT int DuQuickBarRecordCaptureItem_configFrameNumber(void *self)
 {
-    REAL(int, "DuQuickBarRecordCaptureItem_configFrameNumber", void *);
+    REAL(int, DuQuickBarRecordCaptureItem_configFrameNumber, void *);
     return stock_ui_analog() || !real ? 0 : real(self);         /* 0: white */
 }
 
 EXPORT void DuQuickBarRecordCaptureItem_OnSetActive(void *self, unsigned char active)
 {
-    REAL(void, "DuQuickBarRecordCaptureItem_OnSetActive", void *, unsigned char);
+    REAL(void, DuQuickBarRecordCaptureItem_OnSetActive, void *, unsigned char);
     if (real) real(self, stock_ui_analog() ? (unsigned char)record_runs() : active);
 }
 
 EXPORT void DuQuickBarRecordCaptureItem_onTap(void *self, void *sender)
 {
-    REAL(void, "DuQuickBarRecordCaptureItem_onTap", void *, void *);
+    REAL(void, DuQuickBarRecordCaptureItem_onTap, void *, void *);
     if (record_press(RECORD_BY_QUICK_BAR, 0)) DuQuickBarRecordCaptureItem_OnSetActive(self, 0);
     else if (real) real(self, sender);
 }
@@ -571,44 +572,44 @@ void stock_ui_start(const tg_host *host)
 {
     H = host;
     int ok = 1;
-#define S(f, n) (ok &= (*(void **)&(f) = dlsym(RTLD_DEFAULT, n)) != NULL)
+#define S(f, n) (ok &= (*(void **)&(f) = tg_sym(n)) != NULL)
     S(U.count, "CoreGroup_CountViews"); S(U.at, "CoreGroup_GetViewAtIndex");
     S(U.get_opacity, "CoreGroup_OnGetOpacity"); S(U.set_opacity, "CoreGroup__OnSetOpacity");
     S(U.capsule_event, "DuNotificationViewCapsule_onEvent"); S(U.toast_event, "DuNotificationViewToast_onEvent");
     S(U.toast, "__vmt_DuNotificationViewToast");
     S(U.osd, "__vmt_DuOSDView"); S(U.record, "__vmt_DuOSDRecordAndCapture"); S(U.indicators, "__vmt_DuOSDRecordIndicators");
     S(U.sd, "__vmt_DuOSDSDStateGroup"); S(U.notes, "__vmt_DuNotificationViewView"); S(U.capsule, "__vmt_DuNotificationViewCapsule");
-    U.batt = dlsym(RTLD_DEFAULT, "__vmt_DuOSDGlassBatteryIndicator");
+    U.batt = tg_sym("__vmt_DuOSDGlassBatteryIndicator");
     S(U.create_bmp, "EwCreateBitmap"); S(U.lock_bmp, "EwLockBitmap"); S(U.unlock_bmp, "EwUnlockBitmap");
     S(U.new_obj, "EwNewObjectIndirect"); S(U.res_bmp, "__vmt_ResourcesBitmap");
     S(g_set_visible, "CoreGroup__OnSetVisible"); S(g_new_str, "EwNewStringAnsi");
     S(g_share_str, "EwShareString"); S(g_set_frame, "MxBindableMenuItemIndexedImageValue_OnSetValueRef");
 #undef S
-    if (dlsym(RTLD_DEFAULT, "DeviceMiscgProductType") && dlsym(RTLD_DEFAULT, "__vmt_DeviceMiscProductType")) {
-        g_product = dlsym(RTLD_DEFAULT, "DeviceMiscgProductType");
-        g_product_class = dlsym(RTLD_DEFAULT, "__vmt_DeviceMiscProductType");
-        *(void **)&g_auto_object = dlsym(RTLD_DEFAULT, "EwGetAutoObject");
+    if (tg_sym("DeviceMiscgProductType") && tg_sym("__vmt_DeviceMiscProductType")) {
+        g_product = tg_sym("DeviceMiscgProductType");
+        g_product_class = tg_sym("__vmt_DeviceMiscProductType");
+        *(void **)&g_auto_object = tg_sym("EwGetAutoObject");
     }
-    A.status = dlsym(RTLD_DEFAULT, "DuOSDgCommonStatus");
-    A.status_class = dlsym(RTLD_DEFAULT, "__vmt_DuOSDCommonStatus");
-    *(void **)&A.connected = dlsym(RTLD_DEFAULT, "DuOSDCommonStatus_OnGetIsUavConnectedProp");
-    if (A.status && A.status_class && A.connected) *(void **)&A.motors = dlsym(RTLD_DEFAULT, "DuOSDCommonStatus_OnGetIsMotorUpProp");
+    A.status = tg_sym("DuOSDgCommonStatus");
+    A.status_class = tg_sym("__vmt_DuOSDCommonStatus");
+    *(void **)&A.connected = tg_sym("DuOSDCommonStatus_OnGetIsUavConnectedProp");
+    if (A.status && A.status_class && A.connected) *(void **)&A.motors = tg_sym("DuOSDCommonStatus_OnGetIsMotorUpProp");
     if (!A.motors) TG_LOG(H, TG_WARN, "this UI does not tell whether an aircraft is armed");
-    U.idle = dlsym(RTLD_DEFAULT, "DuPowerManagementgIdleManager");
-    U.idle_class = dlsym(RTLD_DEFAULT, "__vmt_DuPowerManagementIdleManager");
-    *(void **)&U.idle_state = dlsym(RTLD_DEFAULT, "MxPowerManagementIdleManager_OnGetState");
-    *(void **)&U.has_reason = dlsym(RTLD_DEFAULT, "MxPowerManagementIdleManager_Busy");
-    *(void **)&U.leave_busy = dlsym(RTLD_DEFAULT, "MxPowerManagementIdleManager_onLeaveBusy");
+    U.idle = tg_sym("DuPowerManagementgIdleManager");
+    U.idle_class = tg_sym("__vmt_DuPowerManagementIdleManager");
+    *(void **)&U.idle_state = tg_sym("MxPowerManagementIdleManager_OnGetState");
+    *(void **)&U.has_reason = tg_sym("MxPowerManagementIdleManager_Busy");
+    *(void **)&U.leave_busy = tg_sym("MxPowerManagementIdleManager_onLeaveBusy");
     if (U.idle && U.idle_class && U.idle_state && U.has_reason && U.leave_busy)
-        *(void **)&U.become_busy = dlsym(RTLD_DEFAULT, "MxPowerManagementIdleManager_onBecomeBusy");
-    *(void **)&U.load_str = dlsym(RTLD_DEFAULT, "EwLoadString");
-    U.rec_literals = dlsym(RTLD_DEFAULT, "__vmt_DuOSDRecStateGroup");
-    if (U.load_str && U.rec_literals) *(void **)&U.rec_flicker = dlsym(RTLD_DEFAULT, "DuOSDRecordIndicators_flickerTopRec");
-    for (int i = 0; i < NKEEP; i++) g_keep[i] = dlsym(RTLD_DEFAULT, KEEP[i]);
-    g_group_class = dlsym(RTLD_DEFAULT, "__vmt_CoreGroup");
-    g_image_class = dlsym(RTLD_DEFAULT, "__vmt_ViewsImage");
-    g_oa_layer = dlsym(RTLD_DEFAULT, "__vmt_DuOSDOALayer");
-    if (g_image_class) *(void **)&g_image_opacity = dlsym(RTLD_DEFAULT, "ViewsImage_OnSetOpacity");
+        *(void **)&U.become_busy = tg_sym("MxPowerManagementIdleManager_onBecomeBusy");
+    *(void **)&U.load_str = tg_sym("EwLoadString");
+    U.rec_literals = tg_sym("__vmt_DuOSDRecStateGroup");
+    if (U.load_str && U.rec_literals) *(void **)&U.rec_flicker = tg_sym("DuOSDRecordIndicators_flickerTopRec");
+    for (int i = 0; i < NKEEP; i++) g_keep[i] = tg_sym(KEEP[i]);
+    g_group_class = tg_sym("__vmt_CoreGroup");
+    g_image_class = tg_sym("__vmt_ViewsImage");
+    g_oa_layer = tg_sym("__vmt_DuOSDOALayer");
+    if (g_image_class) *(void **)&g_image_opacity = tg_sym("ViewsImage_OnSetOpacity");
     if (!g_group_class || !g_image_opacity) TG_LOG(H, TG_WARN, "the OSD keeps some of the last aircraft's parts in analog: missing symbols");
     const tg_display_api *d = host->service_get(TG_SERVICE_DISPLAY, 2);
     if (!ok || !d) { TG_LOG(H, TG_WARN, "the stock UI keeps its O4 parts: missing %s", d ? "symbols" : "core.display"); return; }

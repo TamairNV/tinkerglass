@@ -19,6 +19,9 @@
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -28,6 +31,7 @@
 #include <unistd.h>
 
 #include "tg.h"
+#include "tg_sym.h"
 #include "ofa.h"
 
 static const char *const FACE_NAMES[OFA_FACES] = {
@@ -110,7 +114,7 @@ static void remember(void *handle, const char *name) {
 
 __attribute__((visibility("default"))) unsigned long EwFntOpen(const void *res) {
     static unsigned long (*real)(const void *);
-    if (!real) real = (unsigned long (*)(const void *))dlsym(RTLD_NEXT, "EwFntOpen");
+    if (!real) real = (unsigned long (*)(const void *))tg_sym_next("EwFntOpen", (const void *)EwFntOpen);
     if (!real) return 0;
     unsigned long h = real(res);
     if (g_faces && h) {
@@ -124,7 +128,7 @@ __attribute__((visibility("default"))) int EwFntGetGlyphMetrics(void *handle, un
                                                                 int *ox, int *oy, int *w, int *h,
                                                                 int *advance) {
     static int (*real)(void *, unsigned short, int *, int *, int *, int *, int *);
-    if (!real) real = (int (*)(void *, unsigned short, int *, int *, int *, int *, int *))dlsym(RTLD_NEXT, "EwFntGetGlyphMetrics");
+    if (!real) real = (int (*)(void *, unsigned short, int *, int *, int *, int *, int *))tg_sym_next("EwFntGetGlyphMetrics", (const void *)EwFntGetGlyphMetrics);
 
     /* Layout stays exactly DJI's: our advance is the stock advance, and our ink is centred in the
      * stock ink box horizontally. Only the shapes change. Without this the text gets wider than
@@ -160,7 +164,7 @@ __attribute__((visibility("default"))) int EwFntGetGlyphMetrics(void *handle, un
 
 __attribute__((visibility("default"))) int EwFntIsGlyphAvailable(void *handle, unsigned short code) {
     static int (*real)(void *, unsigned short);
-    if (!real) real = (int (*)(void *, unsigned short))dlsym(RTLD_NEXT, "EwFntIsGlyphAvailable");
+    if (!real) real = (int (*)(void *, unsigned short))tg_sym_next("EwFntIsGlyphAvailable", (const void *)EwFntIsGlyphAvailable);
     int face = face_of_handle(handle);
     ofa_glyph g;
     if (face >= 0 && glyph_of(face, code, &g)) return 1;
@@ -170,7 +174,7 @@ __attribute__((visibility("default"))) int EwFntIsGlyphAvailable(void *handle, u
 __attribute__((visibility("default"))) int EwFntLoadGlyph(void *handle, unsigned short code,
                                                           void *memory) {
     static int (*real)(void *, unsigned short, void *);
-    if (!real) real = (int (*)(void *, unsigned short, void *))dlsym(RTLD_NEXT, "EwFntLoadGlyph");
+    if (!real) real = (int (*)(void *, unsigned short, void *))tg_sym_next("EwFntLoadGlyph", (const void *)EwFntLoadGlyph);
     int face = face_of_handle(handle);
     if (face >= 0 && memory) {
         ofa_glyph g;

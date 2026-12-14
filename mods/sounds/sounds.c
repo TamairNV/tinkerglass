@@ -24,6 +24,9 @@
  * the new choice or volume once as a preview, so no UI reload is needed.
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -33,6 +36,7 @@
 #include <unistd.h>
 
 #include "tg.h"
+#include "tg_sym.h"
 #include "patterns.h"
 
 TG_MOD("sounds");
@@ -85,7 +89,7 @@ int buzzer_play(unsigned int id, const char *wav, bool sync, unsigned int count)
     }
     buzzer_play_fn real = __atomic_load_n(&g_real_play, __ATOMIC_RELAXED);
     if (!real) {
-        real = (buzzer_play_fn)dlsym(RTLD_NEXT, "buzzer_play");
+        real = (buzzer_play_fn)tg_sym_next("buzzer_play", (const void *)buzzer_play);
         __atomic_store_n(&g_real_play, real, __ATOMIC_RELAXED);
     }
     return real ? real(id, wav, sync, count) : 0;
@@ -105,7 +109,7 @@ int gs_buzzer_playback(void *buzzer, unsigned int hz, unsigned int duty, int ms)
     }
     gs_playback_fn real = __atomic_load_n(&g_real_note, __ATOMIC_RELAXED);
     if (!real) {
-        real = (gs_playback_fn)dlsym(RTLD_NEXT, "gs_buzzer_playback");
+        real = (gs_playback_fn)tg_sym_next("gs_buzzer_playback", (const void *)gs_buzzer_playback);
         __atomic_store_n(&g_real_note, real, __ATOMIC_RELAXED);
     }
     return real ? real(buzzer, hz, duty, ms) : -1;
@@ -187,8 +191,8 @@ int tg_mod_init(const tg_host *host) {
     g_all = read_all();
 
     /* C++ members of DJI's BuzzerManager (libapp_util.so), by their mangled names */
-    g_instance = (get_instance_fn)dlsym(RTLD_DEFAULT, "_ZN13BuzzerManager11getInstanceEv");
-    g_play_back = (play_back_fn)dlsym(RTLD_DEFAULT, "_ZN13BuzzerManager8playBackEiii");
+    g_instance = (get_instance_fn)tg_sym("_ZN13BuzzerManager11getInstanceEv");
+    g_play_back = (play_back_fn)tg_sym("_ZN13BuzzerManager8playBackEiii");
     if (!g_instance || !g_play_back) {
         TG_LOG(H, TG_WARN, "DJI's buzzer API not found; all sounds stay stock");
         return 0;   /* harmless: stock sounds, not a failed start */

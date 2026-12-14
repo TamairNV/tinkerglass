@@ -311,6 +311,7 @@ void test_reset(void)
 #else   /* the device side ---------------------------------------------------- */
 
 #include <dlfcn.h>
+#include "tg_sym.h"
 
 static void resolve(void *h, ew_syms_t *s)
 {
@@ -330,7 +331,7 @@ static void resolve(void *h, ew_syms_t *s)
     /* The vtable slots (bound by symbol) and the GOT hold the first
      * definition: a preloaded mod's wrapper if there is one (stock_ui.c's for
      * onCommit), else DJI's. Checked against it and chained through it. */
-#define FIRST(field, name) (*(void **)(&s->field) = dlsym(RTLD_DEFAULT, name))
+#define FIRST(field, name) (*(void **)(&s->field) = tg_sym(name))
     FIRST(size, "DuStatusMenuUavSwitchItemMenuDataSource_Size");
     FIRST(at, "DuStatusMenuUavSwitchItemMenuDataSource_At");
     FIRST(set, "DuStatusMenuUavSwitchDataSource_OnSetToSetUavType");

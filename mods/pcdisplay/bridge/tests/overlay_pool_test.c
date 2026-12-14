@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <dlfcn.h>
 static void *fake_dlopen(const char *name, int flags);
 static void *fake_dlsym(void *handle, const char *name);

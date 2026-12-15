@@ -727,7 +727,7 @@ class App {
 
   /** Goggles that stayed enforcing: said once per connection, and in the firmware warning. */
   private noteSelinux(d: WebAdbDevice) {
-    connection.enforcing = d.permissive ? null : stayedEnforcing(d.firmware);
+    connection.enforcing = (d.permissive || d.firmware?.runUnderEnforcing) ? null : stayedEnforcing(d.firmware);
     if (connection.enforcing) this.log(connection.enforcing);
   }
 

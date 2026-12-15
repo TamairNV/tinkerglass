@@ -532,7 +532,8 @@ register("doctor", {
     if (dev) {
       const fw = deviceFirmware(dev);
       add("firmware", fw.status === "supported", `${fw.version ?? "unknown"} (${fw.platform}, ${fw.status}${fw.latest ? `; latest ${fw.latest}` : ""})`);
-      add("selinux", dev.permissive, dev.permissive ? "permissive" : stayedEnforcing(fw));
+      add("selinux", dev.permissive || fw.runUnderEnforcing,
+        dev.permissive ? "permissive" : fw.runUnderEnforcing ? "enforcing (supported on this platform)" : stayedEnforcing(fw));
       const ro = (await dev.sh("grep ' /vendor ' /proc/mounts")).out;
       add("/vendor read-only", /\sro[,\s]/.test(ro), ro.trim().split(" ").slice(3, 4).join("") || "?");
       const df = (await dev.sh("df /vendor /data 2>/dev/null | tail -n 2")).out.trim().replace(/\s+/g, " ");

@@ -8,6 +8,8 @@ import { ReadableStream } from "@yume-chan/stream-extra";
 import { device as contract, type FirmwareInfo } from "#core/contract.ts";
 import { parseRc, sleep, wrapRc, type Device, type ShellResult } from "#core/device.ts";
 import { connected } from "#core/selinux.ts";
+import type { BlackboxSend } from "#core/elevate.ts";
+import { blackboxSender } from "#core/usb.ts";
 
 const filters = [{ vendorId: contract.usb.vid }];
 
@@ -110,6 +112,17 @@ export class WebAdbDevice implements Device {
     const dev = new WebAdbDevice(await open(d), d.serial, d.raw, platformHint);
     try { await connected(dev, platformHint); } catch (e) { await dev.close(); throw e; }
     return dev;
+  }
+
+  private sender?: { usb: USBDevice; send: BlackboxSend };
+
+  /** dji_blackbox on the same USBDevice, for goggles that stay enforcing (#core/elevate.ts); a
+   *  reconnect brings a new USBDevice and with it a new sender. */
+  get blackbox(): BlackboxSend | undefined {
+    const cfg = this.firmware?.adbBlackbox;
+    if (!cfg?.elevate) return undefined;
+    if (this.sender?.usb !== this.usb) this.sender = { usb: this.usb, send: blackboxSender(this.usb, cfg) };
+    return this.sender.send;
   }
 
   async sh(cmd: string): Promise<ShellResult> {

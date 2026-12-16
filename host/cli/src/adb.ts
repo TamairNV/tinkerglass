@@ -4,7 +4,8 @@ import { execFile, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FirmwareInfo } from "../../core/src/contract.ts";
+import { device as contract, type FirmwareInfo } from "../../core/src/contract.ts";
+import type { BlackboxSend } from "../../core/src/elevate.ts";
 import { parseRc, shq, sleep, wrapRc, type Device, type ShellResult } from "../../core/src/device.ts";
 import { connected, stayedEnforcing } from "../../core/src/selinux.ts";
 
@@ -42,6 +43,20 @@ export class AdbDevice implements Device {
     this.serial = serial;
     this.sel = serial ? ["-s", serial] : [];
     this.label = serial ? `adb ${serial}` : "adb";
+  }
+
+  private sender?: BlackboxSend;
+
+  /** dji_blackbox over libusb (the `usb` package) beside the adb server, for goggles that stay
+   *  enforcing (core/src/elevate.ts). The USB device is looked up by the ADB serial at first use. */
+  get blackbox(): BlackboxSend | undefined {
+    const cfg = this.firmware?.adbBlackbox;
+    if (!cfg?.elevate) return undefined;
+    return this.sender ??= async (cmd) => {
+      const send = await openBlackbox(this.serial, cfg);
+      this.sender = send;
+      return send(cmd);
+    };
   }
 
   async sh(cmd: string): Promise<ShellResult> {
@@ -94,4 +109,19 @@ export async function connectDevice(serial?: string, platformHint?: string): Pro
   await connected(dev, platformHint);
   if (!dev.permissive && !dev.firmware?.runUnderEnforcing) process.stderr.write(`warning: ${stayedEnforcing(dev.firmware)}\n`);
   return dev;
+}
+
+/** A blackbox sender on the goggles with this USB serial (the ADB serial), or the only DJI device. */
+async function openBlackbox(serial: string | undefined, cfg: NonNullable<FirmwareInfo["adbBlackbox"]>): Promise<BlackboxSend> {
+  let usbMod: { WebUSB: new (o: { allowAllDevices: boolean }) => USB };
+  try {
+    usbMod = (await import("usb")) as unknown as typeof usbMod;
+  } catch {
+    throw new Error("the 'usb' package is not installed (pnpm install; it needs libusb on Linux): needed on goggles that stay enforcing");
+  }
+  const { blackboxSender } = await import("../../core/src/usb.ts");
+  const devs = (await new usbMod.WebUSB({ allowAllDevices: true }).getDevices()).filter((d) => d.vendorId === contract.usb.vid);
+  const d = serial ? devs.find((x) => x.serialNumber === serial) : devs.length === 1 ? devs[0] : undefined;
+  if (!d) throw new Error(serial ? `no DJI USB device with serial ${serial} for the blackbox channel` : "the blackbox channel needs exactly one DJI device on USB (or --serial)");
+  return blackboxSender(d, cfg);
 }

@@ -3,8 +3,9 @@
 // WebUSB client). Works with navigator.usb in the browser and with the `usb`
 // package's WebUSB implementation in Node. Sends the firmware's known cmd_id
 // only; the 0x60–0x6F scan of unknown commands needs allowScan (Developer mode).
-import { detectPlatform, device as contract, firmwareInfo, type FirmwareInfo } from "./contract.ts";
-import { blackboxCommandFrame, enablePlan, parseHandshake, type DumlPort } from "./duml.ts";
+import { detectPlatform, device as contract, firmwareInfo, type AdbBlackboxConfig, type FirmwareInfo } from "./contract.ts";
+import { blackboxCommandFrame, blackboxReplyStatus, DUML_PORTS, enablePlan, parseHandshake, takeFrames, type DumlPort } from "./duml.ts";
+import type { BlackboxSend } from "./elevate.ts";
 import { sleep } from "./device.ts";
 
 export interface EnableResult {
@@ -188,4 +189,62 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
   if (cmdId === null) throw new Error("the goggles did not switch to ADB");
   log(`ADB enabled (cmd_id 0x${cmdId.toString(16)}); the goggles reconnect in about 5 s`);
   return { alreadyEnabled: false, firmware: fw, deviceName: d.productName, cmdId };
+}
+
+/**
+ * A sender for dji_blackbox commands on goggles that are already in ADB mode (elevate.ts). It claims
+ * the DUML interface beside the ADB one on the same USBDevice (ya-webadb claims only its own), keeps
+ * one reader on it and matches each answer by sequence number. `replyMs` is how long to wait for an
+ * answer before the send resolves with null.
+ */
+export function blackboxSender(d: USBDevice, cfg: AdbBlackboxConfig, replyMs = 2000): BlackboxSend {
+  let pipe: Pipe | null = null;
+  let seq = cfg.seq;
+  let buf: Uint8Array = new Uint8Array(0);
+  const waiting = new Map<number, (status: number) => void>();
+
+  const read = async (p: Pipe) => {
+    for (;;) {
+      let r: USBInTransferResult;
+      try { r = await d.transferIn(p.epIn, 1024); } catch { pipe = null; return; }
+      if (!r.data?.byteLength) continue;
+      const chunk = new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength);
+      const { frames, rest } = takeFrames(concat([buf, chunk]));
+      buf = rest;
+      for (const f of frames)
+        for (const [s, done] of waiting) {
+          const st = blackboxReplyStatus(f, s, cfg);
+          if (st !== null) { waiting.delete(s); done(st); }
+        }
+    }
+  };
+
+  const claim = async (): Promise<Pipe> => {
+    if (!d.opened) await d.open();
+    let why: string | undefined;
+    for (const p of resolvePipes(d, DUML_PORTS)) {
+      try { await d.claimInterface(p.iface); } catch (e) { why ??= e instanceof Error ? e.message : String(e); continue; }
+      void read(p);
+      return p;
+    }
+    throw new UsbClaimError(why);
+  };
+
+  return async (cmd: string) => {
+    pipe ??= await claim();
+    seq = (seq + 1) & 0xffff;
+    const mine = seq;
+    const answered = new Promise<number | null>((resolve) => {
+      waiting.set(mine, resolve);
+      setTimeout(() => { if (waiting.delete(mine)) resolve(null); }, replyMs);
+    });
+    try {
+      await d.transferOut(pipe.epOut, blackboxCommandFrame(cmd, mine, cfg) as BufferSource);
+    } catch (e) {
+      waiting.delete(mine);
+      pipe = null;
+      throw e;
+    }
+    return answered;
+  };
 }

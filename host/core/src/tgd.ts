@@ -1,6 +1,7 @@
 // Client for the on-device tgd binary (all commands print one JSON object).
 import { TGD, device } from "./contract.ts";
 import { shq, type Device } from "./device.ts";
+import { needsElevation, sessionSh } from "./elevate.ts";
 
 export interface TgdStatus {
   ok: true;
@@ -41,7 +42,8 @@ export interface TgdStatus {
 export type TgdResult = { ok: true; [k: string]: unknown } | { ok: false; error: string };
 
 export async function tgd(dev: Device, args: string, bin = TGD): Promise<TgdResult> {
-  const r = await dev.sh(`${bin} ${args} 2>&1`);
+  // tgd works in the session domain: on goggles that stay enforcing only the blackbox gets there
+  const r = await sessionSh(dev, `${bin} ${args} 2>&1`);
   const line = r.out.trim().split("\n").filter((l) => l.startsWith("{")).pop();
   // a config reply carries passwords: never repeated in an error, whole or cut short
   const raw = args.startsWith("config") ? "" : r.out.trim().slice(-200);
@@ -94,7 +96,13 @@ export async function journal(dev: Device, text: string): Promise<void> {
  * knows our service after the boot trigger made it parse the rc, and `setprop` reports success
  * either way, so `ctl.start` is no path here. */
 export async function start(dev: Device): Promise<void> {
-  await tgdOk(dev, "start --detach", `runcon ${device.init.session_domain} ${TGD}`);
+  await tgdOk(dev, "start --detach", inSessionDomain(dev));
+}
+
+/** tgd started in the session domain: `runcon` from the root shell (permissive), or tgd as it is
+ *  where the blackbox already runs it there (enforcing, zv300). */
+function inSessionDomain(dev: Device): string {
+  return needsElevation(dev) ? TGD : `runcon ${device.init.session_domain} ${TGD}`;
 }
 
 /** Put the goggles into the tinkerglass USB mode now, without a power-on start (the mode a boot
@@ -103,7 +111,7 @@ export async function start(dev: Device): Promise<void> {
  * about three seconds later, which ends this ADB connection: the goggles come back as the same
  * USB device with the control interfaces, and stay in the mode until the next power-cycle. */
 export async function switchUsb(dev: Device): Promise<{ switching: boolean }> {
-  const r = await tgd(dev, "usb switch", `runcon ${device.init.session_domain} ${TGD}`);
+  const r = await tgd(dev, "usb switch", inSessionDomain(dev));
   if (!r.ok) throw new Error(r.error);
   return { switching: r.switching === true };
 }

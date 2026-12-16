@@ -26,6 +26,19 @@ export interface AdbBlackboxConfig {
   max_client_bytes: number;
   adb_command: string;
   allowed_commands: string[];
+  /** Run a pushed script in the session domain (zv300); see ElevateConfig. */
+  elevate?: ElevateConfig;
+}
+
+/**
+ * A fixed blackbox command that runs `script` as uid 0 in the session domain and leaves its output,
+ * ended by a `__tg_elev_rc=<code>` line, in `out` once it finished. Both paths must be writable and
+ * readable by root ADB. `command` must also be in `allowed_commands`.
+ */
+export interface ElevateConfig {
+  script: string;
+  out: string;
+  command: string;
 }
 
 interface PlatformFirmware {

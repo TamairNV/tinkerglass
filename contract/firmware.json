@@ -53,7 +53,13 @@
         "max_client_bytes": 254,
         "$comment_adb_command": "boot-adb.sh does not exist on fw 0900. The working enable runs the same toggle as OpenN3Display: restart adbd as root and bounce sys.usb.config THROUGH none (without the bounce the new config is not applied). The device drops off USB during the call, which is success. 207 bytes with foo;.",
         "adb_command": "sh /data/dji/boot-adb.sh 2>/dev/null || (/system/bin/adb kill-server 2>/dev/null; setprop service.adb.root 1; setprop sys.usb.config none; sleep 1; setprop sys.usb.config rndis,mass_storage,bulk,acm,adb)",
-        "allowed_commands": ["sh /data/dji/boot-adb.sh 2>/dev/null || (/system/bin/adb kill-server 2>/dev/null; setprop service.adb.root 1; setprop sys.usb.config none; sleep 1; setprop sys.usb.config rndis,mass_storage,bulk,acm,adb)", "sh /data/dji/boot-adb.sh"]
+        "allowed_commands": ["sh /data/dji/boot-adb.sh 2>/dev/null || (/system/bin/adb kill-server 2>/dev/null; setprop service.adb.root 1; setprop sys.usb.config none; sleep 1; setprop sys.usb.config rndis,mass_storage,bulk,acm,adb)", "sh /data/dji/boot-adb.sh", "(echo s>/data/dji/.tg_elev.tmp;sh /data/dji/.tg_elev.sh>>/data/dji/.tg_elev.tmp 2>&1;echo __tg_elev_rc=$?>>/data/dji/.tg_elev.tmp;mv /data/dji/.tg_elev.tmp /data/dji/.tg_elev.out)</dev/null>/dev/null 2>&1&"],
+        "$comment_elevate": "Runs a script the host pushed over root ADB as uid 0 in u:r:dji_services:s0: the domain tinkerglass starts its session in (init.session_domain), which root ADB (u:r:su:s0) cannot enter under enforcing (runcon denied). Only this domain may write /vendor and exec /vendor binaries on zv300. The command returns at once (backgrounded, so dji_blackbox does not stay busy); the script's output and exit code appear in out, moved there whole once it finished.",
+        "elevate": {
+          "script": "/data/dji/.tg_elev.sh",
+          "out": "/data/dji/.tg_elev.out",
+          "command": "(echo s>/data/dji/.tg_elev.tmp;sh /data/dji/.tg_elev.sh>>/data/dji/.tg_elev.tmp 2>&1;echo __tg_elev_rc=$?>>/data/dji/.tg_elev.tmp;mv /data/dji/.tg_elev.tmp /data/dji/.tg_elev.out)</dev/null>/dev/null 2>&1&"
+        }
       },
       "firmware": {
         "01.00.0900": {

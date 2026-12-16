@@ -3,6 +3,7 @@
 // (host/cli). Everything above this file is transport-independent.
 
 import type { FirmwareInfo } from "./contract.ts";
+import type { BlackboxSend } from "./elevate.ts";
 
 export interface ShellResult {
   out: string;
@@ -22,6 +23,8 @@ export interface Device {
   permissive?: boolean;
   /** Re-open after the goggles re-enumerated (stopping the UI can do that). */
   reconnect?(): Promise<void>;
+  /** dji_blackbox over the DUML interface, for goggles that stay enforcing (elevate.ts). */
+  blackbox?: BlackboxSend;
 }
 
 /** Single-quote a value for a POSIX shell. */

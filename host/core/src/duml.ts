@@ -163,3 +163,38 @@ export function parseHandshake(blob: Uint8Array): { device?: string; firmware?: 
   }
   return { ok: latin.includes("</dji>") };
 }
+
+/** A DUML frame cut from a byte stream: the routing fields and the payload. */
+export interface DumlFrame { sender: number; target: number; seq: number; type: number; cmdSet: number; cmdId: number; payload: Uint8Array }
+
+/**
+ * Cut the whole, CRC-checked frames off the front of `buf`. Bytes before a frame start and frames
+ * with a bad CRC are dropped; `rest` is an incomplete frame at the end, to prepend to the next read.
+ */
+export function takeFrames(buf: Uint8Array): { frames: DumlFrame[]; rest: Uint8Array } {
+  const frames: DumlFrame[] = [];
+  let i = 0;
+  while (i < buf.length) {
+    if (buf[i] !== 0x55) { i++; continue; }
+    if (i + 4 > buf.length) break;
+    const len = buf[i + 1] | ((buf[i + 2] & 0x03) << 8);
+    if (len < 13 || crc8(buf.subarray(i, i + 3)) !== buf[i + 3]) { i++; continue; }
+    if (i + len > buf.length) break;
+    const f = buf.subarray(i, i + len);
+    if (crc16(f.subarray(0, len - 2)) !== (f[len - 2] | (f[len - 1] << 8))) { i++; continue; }
+    frames.push({
+      sender: f[4], target: f[5], seq: f[6] | (f[7] << 8), type: f[8], cmdSet: f[9], cmdId: f[10],
+      payload: f.slice(11, len - 2),
+    });
+    i += len;
+  }
+  return { frames, rest: buf.slice(i) };
+}
+
+/** The status byte of dji_blackbox's answer to our 19/31 frame `seq`, or null when `f` is not it.
+ *  0x00 ok, 0xe8 grep found nothing (the shell still ran), 0xd7 busy, 0xe0 no handler. */
+export function blackboxReplyStatus(f: DumlFrame, seq: number, cfg: AdbBlackboxConfig = defaultBlackbox): number | null {
+  if (f.sender !== cfg.target || f.target !== cfg.sender || f.cmdSet !== cfg.cmd_set || f.cmdId !== cfg.cmd_id) return null;
+  if (f.seq !== (seq & 0xffff) || !f.payload.length) return null;
+  return f.payload[0];
+}

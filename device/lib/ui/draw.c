@@ -538,12 +538,13 @@ static void draw_tab(tg_ui *ui, const tg_ui_tab *t, pb r, int active, int rail_f
     else if (!active) edge(ui, r.x, r.y, r.w, r.h, 20, 1, 0x14ffffff, 0);
     tg_icon(ui, t->icon, r.x + 14, r.y + (r.h - 34) / 2, 34, 4, fg);
     int vw = t->value ? tg_ui_text_width(ui, TG_FONT_SMALL, t->value) : 0;
-    int max = r.w - 62 - 16 - (vw ? vw + 12 : 0) - (t->dot ? 24 : 0);
+    int max = r.w - 62 - 16 - (vw ? vw + 12 : 0) - (t->dot ? 30 : 0);
     text_fit(ui, TG_FONT_STRONG, r.x + 62, r.y + (r.h - 48) / 2 + 2, t->label, max, fg);
     if (t->value) {
         int vy = r.y + (r.h - 37) / 2;
-        if (t->dot) dot(ui, r.x + r.w - 14 - vw - 24, vy + 10, t->dot);
-        tg_ui_text(ui, TG_FONT_SMALL, r.x + r.w - 14 - vw, vy, t->value, active && !dim ? fg : C_MUTED);
+        const int vr = r.x + r.w - 14 - (t->dot ? 30 : 0);
+        if (t->dot) dot(ui, r.x + r.w - 14 - 20, vy + 10, t->dot);
+        tg_ui_text(ui, TG_FONT_SMALL, vr - vw, vy + 4, t->value, active && !dim ? fg : C_MUTED);
     } else if (t->dot) {
         dot(ui, r.x + r.w - 30, r.y + (r.h - 20) / 2, t->dot);
     }

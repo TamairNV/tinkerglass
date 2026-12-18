@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { firmwareInfo } from "../src/contract.ts";
 import type { Device, ShellResult } from "../src/device.ts";
-import { flatVendorPath, pushVendorFiles, serviceCommandBytes, serviceCommandFits, serviceInstallCommand, stagePaths, vendorIsRo, vendorIsRw } from "../src/vendorpush.ts";
+import { flatVendorPath, pushVendorFiles, removeVendorFiles, serviceCommandBytes, serviceCommandFits, serviceInstallCommand, stagePaths, vendorIsRo, vendorIsRw } from "../src/vendorpush.ts";
 import { blackboxCommandPayload, blackboxServiceFrame, blackboxServicePayload } from "../src/duml.ts";
 import { firmware as firmwareContract } from "../src/contract.ts";
 
@@ -148,4 +148,29 @@ test("a bad mode anywhere in the batch fails before remount or staging", async (
   }
   assert.deepEqual(dev.commands, []);
   assert.equal(dev.files.size, 0);
+});
+
+for (const operation of ["install", "remove"]) {
+  test(operation + " restores read-only mode when the initial mount check fails", async () => {
+    const dev = fakeDevice();
+    const fw = firmwareInfo("01.00.0900", "zv300");
+    const { run, cmds } = serviceRunner(dev);
+    const shell = dev.sh;
+    dev.sh = async cmd => cmd === "mount" && dev.isRw()
+      ? { code: 1, out: "mount state unavailable" }
+      : shell(cmd);
+    const dest = "/vendor/tg_loader.so";
+    await assert.rejects(operation === "install"
+      ? pushVendorFiles(dev, fw, [{ dest, data: new Uint8Array([1]) }], run)
+      : removeVendorFiles(dev, fw, [dest], run), /mount state unavailable/);
+    assert.equal(dev.isRw(), false);
+    assert.equal(dev.files.size, 0);
+    assert.deepEqual(cmds, []);
+    assert.deepEqual(dev.commands.slice(-2), ["mount -o remount,ro /vendor", "mount"]);
+  });
+}
+
+test("missing mount information cannot confirm read-only mode", () => {
+  assert.equal(vendorIsRo(""), false);
+  assert.equal(vendorIsRo("/dev/x /data ext4 ro 0 0"), false);
 });

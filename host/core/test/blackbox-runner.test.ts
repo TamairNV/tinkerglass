@@ -9,13 +9,21 @@ import { n3AdbConfig } from "../src/contract.ts";
 const n3 = n3AdbConfig("zv300")!;
 
 /** A raw reply frame the parser accepts: request header with sender/receiver swapped,
- *  payload[0] = status. parseDumlFrames checks only header/length, not CRCs. */
+ *  the reply's cmd type (request type | 0x80) and payload[0] = status. An arrival ACK has
+ *  the same routing with no payload and must never pass as the reply. parseDumlFrames
+ *  checks only header/length, not CRCs. */
 function reply(req: Uint8Array, status: number): Uint8Array {
   const out = new Uint8Array(req.length);
   out.set(req.subarray(0, req.length - 2));
   out[4] = n3.target; out[5] = n3.sender;
+  out[8] = n3.cmd_type | 0x80;
   out[11] = status;
   return out;
+}
+/** The arrival ACK: same routing, no payload. */
+function ack(req: Uint8Array): Uint8Array {
+  const out = reply(req, 0x00);
+  return out.subarray(0, out.length - 1);
 }
 const seqOf = (f: Uint8Array) => f[6] | (f[7] << 8);
 const isControl = (f: Uint8Array) => f[11] === 0x08 || f[11] === 0x02;
@@ -68,6 +76,11 @@ test("blackboxControlFrame carries the control byte and the foo marker", () => {
 test("blackboxStatusExchange reports the raw status", async () => {
   const link: BlackboxLink = { exchange: async (frame) => reply(frame, 0xe8) };
   assert.equal(await blackboxStatusExchange(n3, link, "false", { sleep: async () => {} }), 0xe8);
+});
+
+test("an arrival ACK (no payload) is not mistaken for the reply", async () => {
+  const link: BlackboxLink = { exchange: async (frame) => ack(frame) };
+  assert.equal(await blackboxStatusExchange(n3, link, "true", { sleep: async () => {}, retries: 1, busyDelayMs: 1 }), null);
 });
 
 test("sanity: parseDumlFrames accepts the reply builder", () => {

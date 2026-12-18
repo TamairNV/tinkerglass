@@ -117,7 +117,7 @@ test("parseDumlFrames and blackboxReplyPayload match the service reply", () => {
   assert.equal(reqFrames[0].cmdSet, n3.cmd_set);
   assert.equal(reqFrames[0].cmdId, n3.cmd_id);
   // reply: sender=n3.target, receiver=n3.sender, same seq/set/id, payload [0x00]
-  const reply = frame([n3.target, n3.sender, 0x34, 0x12, 0x40, n3.cmd_set, n3.cmd_id, 0x00]);
+  const reply = frame([n3.target, n3.sender, 0x34, 0x12, 0xc0, n3.cmd_set, n3.cmd_id, 0x00]);
   const noise = new Uint8Array([1, 2, 3]);
   const blob = new Uint8Array(noise.length + reply.length);
   blob.set(noise); blob.set(reply, noise.length);
@@ -135,9 +135,9 @@ test("makeBlackboxServiceRunner matches seq, retries busy and rejects no-handler
       const p = parseDumlFrames(f)[0];
       sent.push(p.seq);
       if (replyStatus === 0xff) return null;
-      if (replyStatus === 0xfe) return frame([n3.target, n3.sender, p.seq & 0xff, p.seq >> 8, 0x40, n3.cmd_set, n3.cmd_id, 0xd7]);
-      if (replyStatus < 0) return frame([n3.target, n3.sender, p.seq & 0xff, p.seq >> 8, 0x40, n3.cmd_set, n3.cmd_id, 0xe8]);
-      return frame([n3.target, n3.sender, p.seq & 0xff, p.seq >> 8, 0x40, n3.cmd_set, n3.cmd_id, replyStatus]);
+      if (replyStatus === 0xfe) return frame([n3.target, n3.sender, p.seq & 0xff, p.seq >> 8, 0xc0, n3.cmd_set, n3.cmd_id, 0xd7]);
+      if (replyStatus < 0) return frame([n3.target, n3.sender, p.seq & 0xff, p.seq >> 8, 0xc0, n3.cmd_set, n3.cmd_id, 0xe8]);
+      return frame([n3.target, n3.sender, p.seq & 0xff, p.seq >> 8, 0xc0, n3.cmd_set, n3.cmd_id, replyStatus]);
     },
   };
   const sleeps: number[] = [];
@@ -145,14 +145,14 @@ test("makeBlackboxServiceRunner matches seq, retries busy and rejects no-handler
   // busy -> busy -> ok
   replyStatus = 0xd7;
   let calls = 0;
-  const link2 = { async exchange(f: Uint8Array) { const p = parseDumlFrames(f)[0]; calls++; const st = calls < 3 ? 0xd7 : 0x00; return frame([n3.target, n3.sender, p.seq & 0xff, p.seq >> 8, 0x40, n3.cmd_set, n3.cmd_id, st]); } };
+  const link2 = { async exchange(f: Uint8Array) { const p = parseDumlFrames(f)[0]; calls++; const st = calls < 3 ? 0xd7 : 0x00; return frame([n3.target, n3.sender, p.seq & 0xff, p.seq >> 8, 0xc0, n3.cmd_set, n3.cmd_id, st]); } };
   await makeBlackboxServiceRunner(n3, link2, { retries: 3, busyDelayMs: 7, sleep: async (ms) => { sleeps.push(ms); } })("cp a b");
   assert.equal(calls, 3);
-  assert.deepEqual(sleeps, [7, 7]);
+  assert.deepEqual(sleeps, [7, 7, 1100], "busy delays, then the pause after an accepted command");
   // e8 accepted (command ran)
-  await makeBlackboxServiceRunner(n3, { async exchange(f) { const p = parseDumlFrames(f)[0]; return frame([n3.target, n3.sender, p.seq & 0xff, p.seq >> 8, 0x40, n3.cmd_set, n3.cmd_id, 0xe8]); } }, { sleep: async () => {} })("cp a b");
+  await makeBlackboxServiceRunner(n3, { async exchange(f) { const p = parseDumlFrames(f)[0]; return frame([n3.target, n3.sender, p.seq & 0xff, p.seq >> 8, 0xc0, n3.cmd_set, n3.cmd_id, 0xe8]); } }, { sleep: async () => {} })("cp a b");
   // e0 throws immediately
-  await assert.rejects(() => makeBlackboxServiceRunner(n3, { async exchange(f) { const p = parseDumlFrames(f)[0]; return frame([n3.target, n3.sender, p.seq & 0xff, p.seq >> 8, 0x40, n3.cmd_set, n3.cmd_id, 0xe0]); } }, { sleep: async () => {} })("cp a b"), /no handler/);
+  await assert.rejects(() => makeBlackboxServiceRunner(n3, { async exchange(f) { const p = parseDumlFrames(f)[0]; return frame([n3.target, n3.sender, p.seq & 0xff, p.seq >> 8, 0xc0, n3.cmd_set, n3.cmd_id, 0xe0]); } }, { sleep: async () => {} })("cp a b"), /no handler/);
   // busy always: retries then throws
   replyStatus = 0xd7;
   await assert.rejects(() => run("cp a b"), /status 0xd7/);
@@ -175,7 +175,7 @@ test("makeUsbBlackboxLink sends the frame and returns reply bytes", async () => 
     },
     async transferIn(ep: number) {
       assert.equal(ep, 5);
-      const f = frame([n3.target, n3.sender, seqSeen & 0xff, seqSeen >> 8, 0x40, n3.cmd_set, n3.cmd_id, 0x00]);
+      const f = frame([n3.target, n3.sender, seqSeen & 0xff, seqSeen >> 8, 0xc0, n3.cmd_set, n3.cmd_id, 0x00]);
       return { data: { buffer: f.buffer as ArrayBuffer, byteOffset: 0, byteLength: f.byteLength } };
     },
   };
@@ -193,7 +193,7 @@ test("makeUsbBlackboxLink keeps a slow reply (later than readMs) and does not lo
     async transferOut(_ep: number, data: Uint8Array) { seqSeen = parseDumlFrames(data)[0].seq; return {}; },
     async transferIn(_ep: number) {
       await new Promise((r) => setTimeout(r, 60));    // slower than readMs (5): the old race dropped it
-      const f = frame([n3.target, n3.sender, seqSeen & 0xff, seqSeen >> 8, 0x40, n3.cmd_set, n3.cmd_id, 0x00]);
+      const f = frame([n3.target, n3.sender, seqSeen & 0xff, seqSeen >> 8, 0xc0, n3.cmd_set, n3.cmd_id, 0x00]);
       return { data: { buffer: f.buffer as ArrayBuffer, byteOffset: 0, byteLength: f.byteLength } };
     },
   };

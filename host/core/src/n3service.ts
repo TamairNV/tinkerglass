@@ -127,9 +127,9 @@ export function makeBlackboxServiceRunner(n3: N3Adb, link: BlackboxLink, opts: B
   };
 }
 
-/** One raw exchange: the reply status byte (0x00 = exit 0, 0xe8 = ran non-zero), or null
- *  when nothing answered. A ServiceRunner accepts both and cannot answer questions;
- *  this can. Retries on busy like the runner. */
+/** One raw exchange: the reply status byte (0x00 = exit 0, 0xe8 = ran non-zero, 0xd7 = still
+ *  busy after the last retry), or null when nothing answered. A ServiceRunner accepts the
+ *  first two alike and cannot answer questions; this can. Retries on busy like the runner. */
 export async function blackboxStatusExchange(
   n3: N3Adb, link: BlackboxLink, cmd: string, opts: BlackboxRunnerOpts = {},
 ): Promise<number | null> {
@@ -137,6 +137,7 @@ export async function blackboxStatusExchange(
   const retries = opts.retries ?? 5;
   const busyDelayMs = opts.busyDelayMs ?? 300;
   const sleep = opts.sleep ?? defaultSleep;
+  let last: number | null = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     const s = freshSeq(n3);
     const frame = blackboxServiceFrame(cmd, s, n3);
@@ -147,9 +148,10 @@ export async function blackboxStatusExchange(
       await sleep(CMD_PACE_MS);   // the exporter needs the same reap time as for the runner
       return st;
     }
+    last = st;
     if (attempt < retries) await sleep(busyDelayMs);
   }
-  return null;
+  return last;
 }
 
 /** Minimal WebUSB-like device (browser navigator.usb and the Node `usb` package). */
@@ -168,12 +170,13 @@ function concatBytes(parts: Uint8Array[]): Uint8Array {
 /** BlackboxLink over USB bulk endpoints of an already-claimed DUML interface: send the frame and
  *  collect reply bytes until the reply that matches this request's routing (sender/receiver/seq)
  *  is seen, or the timeout passes. Stale frames from an earlier exchange's abandoned read are
- *  skipped, not mistaken for the answer. One read is pending on the endpoint at a time. */
+ *  skipped, not mistaken for the answer. One read is pending on the endpoint at a time. A failed
+ *  read ends the exchange: on a disconnected device every further one fails at once. */
 export function makeUsbBlackboxLink(dev: UsbLike, epOut: number, epIn: number, readMs = 150): BlackboxLink {
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-  const TIMER = Symbol("timer");
+  const TIMER = Symbol("timer"), FAILED = Symbol("failed");
   // link-scoped: exactly one read pending, kept across exchanges (WebUSB cannot cancel it)
-  let pending: Promise<{ data?: { buffer: ArrayBufferLike; byteOffset: number; byteLength: number } | null } | null> | null = null;
+  let pending: Promise<{ data?: { buffer: ArrayBufferLike; byteOffset: number; byteLength: number } | null } | null | typeof FAILED> | null = null;
   const matched = (frame: Uint8Array, blob: Uint8Array): boolean => {
     // request body: [sender, target, seqLo, seqHi, cmdType, cmdSet, cmdId, ...] at offsets 4..
     // a reply repeats the routing with the request's cmd type | 0x80 and carries a payload;
@@ -191,11 +194,12 @@ export function makeUsbBlackboxLink(dev: UsbLike, epOut: number, epIn: number, r
       const deadline = Date.now() + timeoutMs;
       const chunks: Uint8Array[] = [];
       while (Date.now() < deadline) {
-        if (!pending) pending = dev.transferIn(epIn, 1024).catch(() => null);
+        if (!pending) pending = dev.transferIn(epIn, 1024).catch(() => FAILED);
         const wait = Math.min(readMs, Math.max(1, deadline - Date.now()));
         const r = await Promise.race([pending, sleep(wait).then(() => TIMER)]);
-        if (typeof r === "symbol") continue;
+        if (r === TIMER) continue;
         pending = null;
+        if (typeof r === "symbol") break;
         if (r?.data?.byteLength) {
           chunks.push(new Uint8Array(r.data.buffer.slice(r.data.byteOffset, r.data.byteOffset + r.data.byteLength)));
           if (matched(frame, concatBytes(chunks))) return concatBytes(chunks);

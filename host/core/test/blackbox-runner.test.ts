@@ -2,7 +2,7 @@
 // and a cancel/stop control frame after repeated busy/no-reply, on a fake link.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { makeBlackboxServiceRunner, blackboxControlFrame, blackboxStatusExchange, parseDumlFrames, type BlackboxLink } from "../src/n3service.ts";
+import { makeBlackboxServiceRunner, blackboxControlFrame, blackboxStatusExchange, makeUsbBlackboxLink, parseDumlFrames, type BlackboxLink } from "../src/n3service.ts";
 import { blackboxServiceFrame } from "../src/duml.ts";
 import { n3AdbConfig } from "../src/contract.ts";
 
@@ -89,4 +89,22 @@ test("sanity: parseDumlFrames accepts the reply builder", () => {
   assert.equal(frames[0].sender, n3.target);
   assert.equal(frames[0].seq, 0x1234);
   assert.equal(frames[0].payload[0], 0x00);
+});
+
+test("blackboxStatusExchange tells a busy exporter from no answer", async () => {
+  const link: BlackboxLink = { exchange: async (frame) => reply(frame, 0xd7) };
+  assert.equal(await blackboxStatusExchange(n3, link, "true", { sleep: async () => {}, retries: 0 }), 0xd7);
+  assert.equal(await blackboxStatusExchange(n3, link, "true", { sleep: async () => {}, retries: 2 }), 0xd7);
+});
+
+test("a disconnected device ends the exchange at once instead of spinning until the timeout", async () => {
+  let reads = 0;
+  const link = makeUsbBlackboxLink({
+    transferOut: async () => ({}),
+    transferIn: async () => { reads++; throw new Error("the device was disconnected"); },
+  }, 4, 5);
+  const t = Date.now();
+  assert.equal(await link.exchange(blackboxServiceFrame("true", 1, n3), 5000), null);
+  assert.equal(reads, 1);
+  assert.ok(Date.now() - t < 1000);
 });

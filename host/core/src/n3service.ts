@@ -2,7 +2,7 @@
 // Pure frame matching and a retrying ServiceRunner over an abstract raw link; the CLI/WebUSB
 // transports supply the USB read/write side.
 import type { N3Adb } from "./contract.ts";
-import { blackboxServiceFrame } from "./duml.ts";
+import { blackboxServiceFrame, frame } from "./duml.ts";
 import type { ServiceRunner } from "./vendorpush.ts";
 
 export interface DumlFrame {
@@ -53,6 +53,8 @@ export interface BlackboxRunnerOpts {
   retries?: number;
   busyDelayMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  /** attempts (busy/no-reply) after which a cancel control frame tries to unwedge the exporter */
+  cancelAfter?: number;
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -63,12 +65,29 @@ export function blackboxStatus(payload: Uint8Array | null): number | null {
   return payload && payload.length ? payload[0] : null;
 }
 
+/** The dji_blackbox control frame that clears a wedged exporter state: byte0 0x08 =
+ *  log_export_cancel (0x02 = stop), per analog-n3's exp_blackbox_rce.py. The reply (when
+ *  one comes at all) is not matched to the request; the next command tells whether it
+ *  worked. Pure. */
+export function blackboxControlFrame(byte0: number, seq: number, n3: N3Adb): Uint8Array {
+  const body = [n3.sender, n3.target, seq & 0xff, (seq >> 8) & 0xff, n3.cmd_type, n3.cmd_set, n3.cmd_id,
+    byte0, 0x02, 0x00, 0x03, ...new TextEncoder().encode("foo"), 0x00];
+  return frame(body);
+}
+
+/** A command answered (0x00/e8) this many milliseconds ago is still holding the exporter:
+ *  hammering the next one in sooner wedges it until a cancel frame. Measured on N3
+ *  hardware (fw 01.00.0900): ~1 s spacing never wedged, back-to-back rm chains did. */
+const CMD_PACE_MS = 1100;
+
 /** ServiceRunner over a BlackboxLink: sends blackboxServiceFrame with a fresh seq, waits for the matching
- *  reply, retries on busy/timeout, accepts 0x00 and 0xe8 (callers verify files themselves). */
+ *  reply, retries on busy/timeout, accepts 0x00 and 0xe8 (callers verify files themselves), paces
+ *  commands apart and fires a cancel frame when the exporter wedges. */
 export function makeBlackboxServiceRunner(n3: N3Adb, link: BlackboxLink, opts: BlackboxRunnerOpts = {}): ServiceRunner {
   const timeoutMs = opts.timeoutMs ?? 10000;
   const retries = opts.retries ?? 5;
   const busyDelayMs = opts.busyDelayMs ?? 300;
+  const cancelAfter = opts.cancelAfter ?? 3;
   const sleep = opts.sleep ?? defaultSleep;
   let seq = n3.seq & 0xffff;
   return async (cmd: string) => {
@@ -80,9 +99,18 @@ export function makeBlackboxServiceRunner(n3: N3Adb, link: BlackboxLink, opts: B
       const blob = await link.exchange(frame, timeoutMs);
       const payload = blob ? blackboxReplyPayload(blob, s, n3) : null;
       const st = blackboxStatus(payload);
-      if (st === 0x00 || st === 0xe8) return;
+      if (st === 0x00 || st === 0xe8) {
+        await sleep(CMD_PACE_MS);   // let the exporter finish before the next command
+        return;
+      }
       if (st === 0xe0) throw new Error("dji_blackbox service command: no handler at this cmd_set/cmd_id");
       last = st === null ? "no reply" : `status 0x${st.toString(16)}`;
+      if (attempt + 1 >= cancelAfter && attempt < retries) {
+        // a lost reply can wedge the exporter for good: nudge it with a cancel (and a stop),
+        // then let the remaining attempts answer
+        await link.exchange(blackboxControlFrame(0x08, (seq += 1) & 0xffff, n3), 3000).catch(() => null);
+        await link.exchange(blackboxControlFrame(0x02, (seq += 1) & 0xffff, n3), 3000).catch(() => null);
+      }
       if (attempt < retries) await sleep(busyDelayMs);
     }
     throw new Error(`dji_blackbox service command failed (${last})`);

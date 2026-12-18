@@ -324,7 +324,11 @@ static inline void *tg_sym_lookup(const char *name, const void *self_addr, int i
     if (!is_next) {
         p = dlsym(RTLD_DEFAULT, name);
     } else {
-        p = dlsym(RTLD_NEXT, name);
+        /* RTLD_NEXT is relative to the caller, which may differ from self. */
+        Dl_info caller, self;
+        if (!self_addr || (dladdr(&tg_sym_state, &caller) && dladdr(self_addr, &self) &&
+                           caller.dli_fbase == self.dli_fbase))
+            p = dlsym(RTLD_NEXT, name);
         if (self_addr && p == self_addr) p = NULL;
     }
 

@@ -136,6 +136,12 @@ int main(int argc, char **argv) {
         CHECK(args[i].ok, "concurrent thread lookups");
     }
 
+    /* Global A wins a caller-relative lookup, but the anchor is inside A. */
+    tg_sym_test_reset();
+    void *global_a = dlopen(argv[1], RTLD_NOW | RTLD_GLOBAL);
+    CHECK(global_a && dlsym(RTLD_NEXT, "tg_test_shared") == real_shared_a, "global A");
+    CHECK(tg_sym_next("tg_test_shared", real_a) == real_shared_b, "external anchor skips global A");
+    dlclose(global_a);
     dlclose(hb);
     dlclose(ha);
     printf("tg_sym ok\n");

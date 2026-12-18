@@ -176,8 +176,12 @@ export async function pushVendorFiles(
   try {
     await remount(dev, "ro");
   } catch (e) {
-    if (!failed) throw e;
-    log(`warning: /vendor remount read-only failed: ${e instanceof Error ? e.message : String(e)}`);
+    if (failed) throw failed;
+    // All files are pushed and read back verified; a failed read-only remount leaves
+    // them intact. On the N3 the gps HAL holds a write handle on the patched
+    // gps.default.so, so /vendor stays rw until the next power-cycle; warn, do not
+    // fail the install over it (the goggles boot with /vendor ro again).
+    log(`warning: /vendor stays read-write: ${(e as Error).message}; power-cycle the goggles to mount it read-only again`);
   }
   if (failed) throw failed;
   log(`/vendor installed ${files.length} flat file(s), verified, read-only again`);
@@ -215,8 +219,9 @@ export async function removeVendorFiles(
   try {
     await remount(dev, "ro");
   } catch (e) {
-    if (!failed) throw e;
-    log(`warning: /vendor remount read-only failed: ${e instanceof Error ? e.message : String(e)}`);
+    if (failed) throw failed;
+    // same as pushVendorFiles: the removals are verified gone; rw until a power-cycle
+    log(`warning: /vendor stays read-write: ${(e as Error).message}; power-cycle the goggles to mount it read-only again`);
   }
   if (failed) throw failed;
   log(`/vendor removed ${dests.length} file(s), read-only again`);

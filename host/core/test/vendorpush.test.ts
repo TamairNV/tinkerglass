@@ -135,3 +135,17 @@ test("dji_services blackbox service frames accept arbitrary short commands; ADB 
   assert.equal(serviceCommandFits("x".repeat(251), n3), false);
   assert.equal(serviceCommandBytes("abc", n3), 7);
 });
+
+test("a bad mode anywhere in the batch fails before remount or staging", async () => {
+  const dev = fakeDevice();
+  const fw = firmwareInfo("01.00.0900", "zv300");
+  for (const mode of ["0777", "755", "0644 "]) {
+    assert.throws(() => serviceInstallCommand("stage", "/vendor/tg_a", mode), /invalid file mode/);
+    await assert.rejects(pushVendorFiles(dev, fw, [
+      { dest: "/vendor/tg_a", data: new Uint8Array() },
+      { dest: "/vendor/tg_b", data: new Uint8Array(), mode },
+    ], async () => {}), /invalid file mode/);
+  }
+  assert.deepEqual(dev.commands, []);
+  assert.equal(dev.files.size, 0);
+});

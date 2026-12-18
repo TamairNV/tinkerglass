@@ -69,6 +69,7 @@ export async function readBundle(zip: Uint8Array, source: Source): Promise<Bundl
   const all = [...meta.runtime.files, ...meta.mods.flatMap((m) => m.files)];
   const seen = new Set<string>();
   for (const f of all) {
+    if (f.mode !== "0644" && f.mode !== "0755") throw new Error(`invalid file mode for ${f.path}`);
     if (seen.has(f.path)) throw new Error(`duplicate file ${f.path}`);
     seen.add(f.path);
     if (!/^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(f.path) || f.path.split("/").some((s) => s === "." || s === ".."))

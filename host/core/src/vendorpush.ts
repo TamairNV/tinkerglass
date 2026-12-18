@@ -67,9 +67,14 @@ export function uniqueStagePaths(stageDir: string, dest: string, existing = fals
   return { stage: `${stageDir}/.tg_${h}`, tmp: `/vendor/.tg_${h}` };
 }
 
+function checkMode(mode: string): void {
+  if (mode !== "0644" && mode !== "0755") throw new Error("invalid file mode");
+}
+
 /** The dji_services shell line that installs the staged bytes as `dest` (cp -> sync -> mv -> chmod -> sync -> rm stage). */
 export function serviceInstallCommand(stage: string, dest: string, mode: string, existing = false, tmp = VENDOR_TMP): string {
   if (existing) vendorExistingPath(dest); else flatVendorPath(dest);
+  checkMode(mode);
   return `cp ${shq(stage)} ${shq(tmp)} && sync && mv ${shq(tmp)} ${shq(dest)} && chmod ${mode} ${shq(dest)} && sync && rm -f ${shq(stage)}`;
 }
 
@@ -137,7 +142,10 @@ export async function pushVendorFiles(
   if (fw.installLayout !== "vendor_flat" || !cfg) throw new Error(`${fw.platform} does not use the flat /vendor layout`);
   if (!fw.n3Adb) throw new Error(`${fw.platform} has no dji_services command channel configured (n3_adb)`);
   const existing = opts.existing === true;
-  for (const f of files) { if (existing) vendorExistingPath(f.dest); else flatVendorPath(f.dest); }
+  for (const f of files) {
+    if (existing) vendorExistingPath(f.dest); else flatVendorPath(f.dest);
+    if (f.mode !== undefined) checkMode(f.mode);
+  }
   if (!files.length) return;
 
   log("remounting /vendor read-write…");

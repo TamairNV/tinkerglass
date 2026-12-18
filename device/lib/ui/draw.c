@@ -538,7 +538,7 @@ static void draw_tab(tg_ui *ui, const tg_ui_tab *t, pb r, int active, int rail_f
     else if (!active) edge(ui, r.x, r.y, r.w, r.h, 20, 1, 0x14ffffff, 0);
     tg_icon(ui, t->icon, r.x + 14, r.y + (r.h - 34) / 2, 34, 4, fg);
     int vw = t->value ? tg_ui_text_width(ui, TG_FONT_SMALL, t->value) : 0;
-    int max = r.w - 62 - 16 - (vw ? vw + 12 : 0) - (t->dot ? 30 : 0);
+    int max = r.w - 62 - 16 - (vw ? vw + 12 : 0) - (t->dot ? (vw ? 30 : 24) : 0);
     text_fit(ui, TG_FONT_STRONG, r.x + 62, r.y + (r.h - 48) / 2 + 2, t->label, max, fg);
     if (t->value) {
         int vy = r.y + (r.h - 37) / 2;

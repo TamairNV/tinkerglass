@@ -39,7 +39,7 @@ static void *thr_worker(void *arg) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3) { fprintf(stderr, "usage: %s <lib_a.so> <lib_b.so>\n", argv[0]); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: %s <lib_a.so> <lib_b.so> [preceding libraries...]\n", argv[0]); return 2; }
 
     /* Global fast path: standard dlsym(RTLD_DEFAULT) resolves without fallback. */
     tg_sym_test_reset();
@@ -50,6 +50,8 @@ int main(int argc, char **argv) {
     /* Lookup before dlopen must return NULL and not cache the miss. */
     CHECK(tg_sym("tg_test_only_a") == NULL, "miss before dlopen");
 
+    for (int i = 3; i < argc; i++)
+        CHECK(dlopen(argv[i], RTLD_NOW | RTLD_LOCAL), "load preceding library");
     void *ha = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     CHECK(ha != NULL, "dlopen lib_a RTLD_LOCAL");
     void *real_a = dlsym(ha, "tg_test_only_a");
@@ -100,6 +102,10 @@ int main(int argc, char **argv) {
     got = tg_sym("tg_test_only_b");
     CHECK(got == real_b && ((int_fn)got)() == 222 && tg_sym_test_dynsym_hits() == 1,
           "tg_sym via DT_HASH on SysV-only lib_b");
+
+    tg_sym_test_reset();
+    CHECK(dlsym(hb, "tg_test_only_a") == real_a, "B resolves through its dependency A");
+    CHECK(!tg_sym_next("tg_test_only_a", real_shared_a), "next must exclude A through B");
 
     /* 4. tg_sym_next: exe interposer -> lib_a (NOLOAD and raw dynsym), and lib_a -> lib_b. */
     CHECK(tg_test_interposed() == 100, "exe interposer returns 100");

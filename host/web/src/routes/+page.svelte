@@ -1,15 +1,24 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
   import Icon, { type IconName } from "#web/components/Icon.svelte";
-  import { DISCORD_URL, REPO_URL } from "#web/site.ts";
+  import { BETA_ANALOG_PR, BETA_CORE_PR, DISCORD_URL, REPO_URL, UNOFFICIAL_BETA } from "#web/site.ts";
   import firmware from "../../../../contract/firmware.json";
 
-  const features: { icon: IconName; title: string; text: string }[] = [
+  const features: { icon: IconName; title: string; text: string }[] = UNOFFICIAL_BETA ? [
+    { icon: "monitor", title: "Tinkerglass + Analog FPV", text: "Installs the N3 tinkerglass core and the Analog FPV mod together over USB from Chrome or Edge." },
+    { icon: "sparkle", title: "Analog on the N3 radio", text: "Live analog video from the goggles' own radio, with CP offload, two-antenna fusion, 20 MHz and 1080p DVR." },
+    { icon: "refresh", title: "Boots from the browser", text: "Connect, install and start the mods; turn on start at power-on in the app once you are happy with it." },
+  ] : [
     { icon: "monitor", title: "PC Display", text: "Use the goggles as a monitor for your computer, with head tracking." },
     { icon: "image", title: "Your own home screen", text: "Put a picture of your choice, or one of the built-in looks, behind the menu." },
     { icon: "sparkle", title: "More to come", text: "Each mod adds an entry to the goggles' own menus. Settings live on the goggles." },
   ];
-  const safety: { icon: IconName; title: string; text: string }[] = [
+  const safety: { icon: IconName; title: string; text: string }[] = UNOFFICIAL_BETA ? [
+    { icon: "shield", title: "Unofficial heavy beta", text: "Not an official tinkerglass release and not endorsed by the tinkerglass project. Test code: expect breakage." },
+    { icon: "power", title: "Flat N3 install", text: "Writes the test build to /vendor/tg_* and /data/tinkerglass/current, and patches your own gps.default.so boot hook (backup kept) for start at power-on. /system is never touched." },
+    { icon: "refresh", title: "Falls back by itself", text: "If the modded UI fails its health check the stock menu comes back; uninstall restores the original gps.default.so and removes the added files." },
+    { icon: "trash", title: "Removable", text: "Uninstall puts the goggles back as they were. Your settings can be kept for later." },
+  ] : [
     { icon: "shield", title: "Never touches the system", text: "tinkerglass adds its own files next to DJI's software and changes none of DJI's." },
     { icon: "refresh", title: "Falls back by itself", text: "If a mod crashes, the goggles return to their normal menu and the app tells you which mod it was." },
     { icon: "power", title: "You decide what stays", text: "Mods run until you power off. Starting them automatically is a separate switch, and it turns itself off when something looks wrong." },
@@ -18,25 +27,40 @@
 </script>
 
 <svelte:head>
-  <title>tinkerglass — mods for DJI Goggles 3</title>
-  <meta name="description" content="Install and manage mods on DJI Goggles 3 from the browser: PC Display, custom backgrounds and more." />
+  <title>{UNOFFICIAL_BETA ? "tinkerglass N3 beta (unofficial, heavy beta)" : "tinkerglass — mods for DJI Goggles 3"}</title>
+  <meta name="description" content={UNOFFICIAL_BETA
+    ? "Unofficial heavy beta: browser installer for Tamair's Goggles N3 tinkerglass + Analog FPV port. Not official tinkerglass."
+    : "Install and manage mods on DJI Goggles 3 from the browser: PC Display, custom backgrounds and more."} />
 </svelte:head>
 
 <section class="hero">
   <div class="wrap hero-in">
     <div class="copy">
-      <span class="eyebrow">For DJI Goggles 3 · firmware {firmware.platforms.zv902.latest}</span>
-      <h1>Mods for your goggles, <span class="grad-text">installed from the browser.</span></h1>
-      <p class="lede">
-        Plug the goggles in, click Install, and find new entries in their menu. Nothing to download,
-        no account, and everything can be removed again.
-      </p>
+      <span class="eyebrow">{#if UNOFFICIAL_BETA}Unofficial heavy beta · DJI Goggles N3 · firmware 01.00.0900{:else}For DJI Goggles 3 · firmware {firmware.platforms.zv902.latest}{/if}</span>
+      <h1>{#if UNOFFICIAL_BETA}Tinkerglass + Analog FPV for N3, <span class="grad-text">heavy beta from your browser.</span>{:else}Mods for your goggles, <span class="grad-text">installed from the browser.</span>{/if}</h1>
+      {#if UNOFFICIAL_BETA}
+        <p class="lede">
+          This is <b>not official tinkerglass</b> and is not endorsed by the tinkerglass project. It is Tamair's
+          experimental Goggles N3 port (core PR #228 + Analog FPV PR #28), packaged as a <b>heavy beta</b>: plug in
+          a rooted N3, click Install, and boot the mods from Chrome or Edge. Expect breakage; use
+          <a href="https://tinkerglass.org">tinkerglass.org</a> for stable Goggles 3.
+        </p>
+      {:else}
+        <p class="lede">
+          Plug the goggles in, click Install, and find new entries in their menu. Nothing to download,
+          no account, and everything can be removed again.
+        </p>
+      {/if}
       <div class="row cta">
         <a class="btn primary big" href={resolve("/app")}><Icon name="plug" /> Open the app</a>
-        <a class="btn big" href={resolve("/mods")}>See the mods</a>
+        {#if UNOFFICIAL_BETA}
+          <a class="btn big" href={BETA_ANALOG_PR} target="_blank" rel="noopener">Analog PR #28</a>
+        {:else}
+          <a class="btn big" href={resolve("/mods")}>See the mods</a>
+        {/if}
       </div>
       <p class="small muted">Works in Chrome or Edge on a computer, and Chrome on Android. Free and
-        <a href={REPO_URL}>open source</a>.</p>
+        <a href={REPO_URL}>open source</a>{#if UNOFFICIAL_BETA}; unofficial beta, not a tinkerglass release{/if}.</p>
     </div>
     <div class="art" aria-hidden="true">
       <svg viewBox="0 0 360 260" width="100%">
@@ -81,7 +105,7 @@
   <h2>Three steps</h2>
   <ol class="steps">
     <li><span class="n">1</span><div><h3>Connect</h3><p class="muted">Switch the goggles on and plug them in with a USB-C cable.</p></div></li>
-    <li><span class="n">2</span><div><h3>Install</h3><p class="muted">Pick your mods (the good ones are already ticked) and click Install. It takes about a minute.</p></div></li>
+    <li><span class="n">2</span><div><h3>Install</h3><p class="muted">{#if UNOFFICIAL_BETA}Analog FPV is already ticked alongside the core. Click Install and wait for the health check.{:else}Pick your mods (the good ones are already ticked) and click Install. It takes about a minute.{/if}</p></div></li>
     <li><span class="n">3</span><div><h3>Use</h3><p class="muted">The mods are in the goggles' menu. Want them after every power-on too? One switch.</p></div></li>
   </ol>
 </section>
@@ -100,15 +124,27 @@
 
 <section class="wrap block">
   <div class="card community">
-    <div>
-      <h2>Join the community</h2>
-      <p class="muted">Questions, ideas for the next mod, or something you built: talk to the people who make
-        tinkerglass and use it. Found a bug? Open an issue on GitHub.</p>
-    </div>
-    <div class="row cta">
-      <a class="btn primary big" href={DISCORD_URL}><Icon name="discord" /> Join the Discord</a>
-      <a class="btn big" href={REPO_URL}><Icon name="github" /> GitHub</a>
-    </div>
+    {#if UNOFFICIAL_BETA}
+      <div>
+        <h2>Feedback on the unofficial beta</h2>
+        <p class="muted">This is Tamair's experimental N3 port, not an official tinkerglass product. Report N3 results
+          on the pull requests — core #228 and Analog FPV #28.</p>
+      </div>
+      <div class="row cta">
+        <a class="btn primary big" href={BETA_CORE_PR} target="_blank" rel="noopener"><Icon name="github" /> Core PR #228</a>
+        <a class="btn big" href={BETA_ANALOG_PR} target="_blank" rel="noopener"><Icon name="github" /> Analog PR #28</a>
+      </div>
+    {:else}
+      <div>
+        <h2>Join the community</h2>
+        <p class="muted">Questions, ideas for the next mod, or something you built: talk to the people who make
+          tinkerglass and use it. Found a bug? Open an issue on GitHub.</p>
+      </div>
+      <div class="row cta">
+        <a class="btn primary big" href={DISCORD_URL}><Icon name="discord" /> Join the Discord</a>
+        <a class="btn big" href={REPO_URL}><Icon name="github" /> GitHub</a>
+      </div>
+    {/if}
   </div>
 </section>
 
@@ -116,13 +152,20 @@
   <div class="card need">
     <h3>What you need</h3>
     <ul>
-      <li>DJI Goggles 3 with firmware {firmware.platforms.zv902.latest} (update with DJI Fly first)</li>
-      <li>Chrome or Edge on a computer, or Chrome on Android, and a USB-C cable. iPhone and iPad can't connect (iOS has no WebUSB).</li>
-      <li>On Windows: the WinUSB driver for the goggles' <b>BULK Interface (Interface 4)</b>, once (<a href="https://zadig.akeo.ie">Zadig</a>)</li>
+      {#if UNOFFICIAL_BETA}
+        <li>DJI Goggles N3 (<code>e3t_zv300</code>) on firmware <b>01.00.0900 only</b>. Other firmware is not supported by this beta.</li>
+        <li>A rooted N3 with root ADB / the <code>/data/dji/boot-adb.sh</code> hook (as set up for the OpenDJI / analog-n3 N3 work). This page does not root the goggles.</li>
+        <li>Chrome or Edge on a computer, or Chrome on Android, and a USB-C cable. iPhone and iPad can't connect (iOS has no WebUSB).</li>
+        <li>On Windows: the WinUSB driver for the goggles' <b>BULK Interface (Interface 4)</b>, once (<a href="https://zadig.akeo.ie">Zadig</a>).</li>
+      {:else}
+        <li>DJI Goggles 3 with firmware {firmware.platforms.zv902.latest} (update with DJI Fly first)</li>
+        <li>Chrome or Edge on a computer, or Chrome on Android, and a USB-C cable. iPhone and iPad can't connect (iOS has no WebUSB).</li>
+        <li>On Windows: the WinUSB driver for the goggles' <b>BULK Interface (Interface 4)</b>, once (<a href="https://zadig.akeo.ie">Zadig</a>)</li>
+      {/if}
     </ul>
   </div>
   <p class="small muted fine">
-    Enabling ADB is an unauthorized modification of your own device. It may void your warranty, and
+    {#if UNOFFICIAL_BETA}<b>Unofficial heavy beta:</b> not an official tinkerglass release, not affiliated with or endorsed by tinkerglass or DJI. {/if}Enabling ADB is an unauthorized modification of your own device. It may void your warranty, and
     DJI's terms may allow them to act on your account. Use it only on goggles you own. The software
     comes without warranty.
   </p>

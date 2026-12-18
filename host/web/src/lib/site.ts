@@ -21,6 +21,13 @@ export const BUNDLE_PATH = "bundle/tinkerglass.zip";
 /** sha256 of the bundle this build was made with; null when it was built without one */
 export const BUNDLE_SHA256: string | null = import.meta.env.VITE_TG_BUNDLE_SHA256 || null;
 
+/** Tamair's unofficial N3 beta deployment (VITE_TG_UNOFFICIAL_BETA=1): never an official tinkerglass build. */
+export const UNOFFICIAL_BETA = import.meta.env.VITE_TG_UNOFFICIAL_BETA === "1";
+/** Mods preselected on the beta install screen (comma-separated ids, e.g. "analog"). */
+export const BETA_MODS: string[] = String(import.meta.env.VITE_TG_BETA_MODS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+export const BETA_CORE_PR = "https://github.com/tinkerglass-org/tinkerglass/pull/228";
+export const BETA_ANALOG_PR = "https://github.com/tinkerglass-org/tinkerglass-mod-analog/pull/28";
+
 /** the project's main site, GitHub home and community chat (linked, never embedded: no third-party requests) */
 export const SITE_URL = "https://tinkerglass.org";
 export const REPO_URL = "https://github.com/tinkerglass-org/tinkerglass";

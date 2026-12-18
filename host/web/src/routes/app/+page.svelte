@@ -9,6 +9,7 @@
   import MarketplaceInstall from "#web/components/MarketplaceInstall.svelte";
   import Overview from "#web/components/Overview.svelte";
   import Working from "#web/components/Working.svelte";
+  import { UNOFFICIAL_BETA } from "#web/site.ts";
 
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
   const webusb = typeof navigator !== "undefined" && "usb" in navigator && window.isSecureContext;
@@ -33,7 +34,7 @@
   });
 </script>
 
-<svelte:head><title>tinkerglass — app</title></svelte:head>
+<svelte:head><title>{UNOFFICIAL_BETA ? "tinkerglass N3 beta (unofficial) — app" : "tinkerglass — app"}</title></svelte:head>
 
 <svelte:document onpointerdowncapture={blockedPress} />
 

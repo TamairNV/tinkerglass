@@ -6,6 +6,7 @@
   import FirmwareDialog from "#web/components/FirmwareDialog.svelte";
   import Install from "#web/components/Install.svelte";
   import MarketplaceInstall from "#web/components/MarketplaceInstall.svelte";
+  import { UNOFFICIAL_BETA } from "#web/site.ts";
 
   const blockedPress = (e: PointerEvent) => {
     if (app.busy && e.target instanceof Element && e.target.closest("button:disabled, input:disabled")) app.nudges++;
@@ -18,7 +19,7 @@
   });
 </script>
 
-<svelte:head><title>tinkerglass — install mods</title></svelte:head>
+<svelte:head><title>{UNOFFICIAL_BETA ? "tinkerglass N3 beta (unofficial) — install mods" : "tinkerglass — install mods"}</title></svelte:head>
 
 <svelte:document onpointerdowncapture={blockedPress} />
 

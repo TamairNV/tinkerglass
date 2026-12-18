@@ -9,7 +9,7 @@
   import { connection } from "#web/connection.svelte.ts";
   import { firmwareWarning } from "#web/firmware.ts";
   import { COLORS, DARK } from "#web/pwa.ts";
-  import { DISCORD_URL, IS_DEV, PREVIEW_PR, PREVIEW_TITLE, PREVIEW_URL, REPO_URL, SITE_URL, SOURCE, VERSION } from "#web/site.ts";
+  import { BETA_ANALOG_PR, BETA_CORE_PR, DISCORD_URL, IS_DEV, PREVIEW_PR, PREVIEW_TITLE, PREVIEW_URL, REPO_URL, SITE_URL, SOURCE, UNOFFICIAL_BETA, VERSION } from "#web/site.ts";
   import { updates } from "#web/update.svelte.ts";
   let { children } = $props();
 
@@ -26,14 +26,28 @@
 </script>
 
 <svelte:head>
-  <title>tinkerglass</title>
+  <title>{UNOFFICIAL_BETA ? "tinkerglass N3 beta (unofficial, heavy beta)" : "tinkerglass"}</title>
   <!-- browser and installed-app title bar: the page background (app.css --bg; previews: --warn-soft) -->
   <meta name="theme-color" media="(prefers-color-scheme: light)" content={SOURCE === "preview" ? COLORS.warnSoft : COLORS.bg} />
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content={SOURCE === "preview" ? DARK.warnSoft : DARK.bg} />
 </svelte:head>
 
 <div class="banners">
-  {#if SOURCE === "preview"}
+  {#if UNOFFICIAL_BETA}
+    <div class="preview unofficial" role="alert" data-testid="unofficial-beta-banner">
+      <div class="wrap">
+        <div class="pv-top"><Icon name="alert" size={18} /><span class="pv-head">
+          <strong>UNOFFICIAL HEAVY BETA — not an official tinkerglass release.</strong>
+        </span></div>
+        <span class="pv-body">
+          Not affiliated with or endorsed by the tinkerglass project. Test build of the Goggles N3 port
+          (<a href={BETA_CORE_PR} target="_blank" rel="noopener">core PR #228</a> +
+          <a href={BETA_ANALOG_PR} target="_blank" rel="noopener">Analog FPV PR #28</a>) for firmware 01.00.0900 only.
+          Expect breakage; use <a href={SITE_URL}>tinkerglass.org</a> for stable Goggles 3.
+        </span>
+      </div>
+    </div>
+  {:else if SOURCE === "preview"}
     <div class="preview" role="alert">
       <div class="wrap">
         <div class="pv-top"><Icon name="alert" size={18} /><span class="pv-head">
@@ -70,7 +84,7 @@
     <a class="brand" href={resolve("/")}>
       <!-- the two-lens mark of docs/images/mark.svg, in the theme's colours -->
       <svg viewBox="66 132 380 248" width="46" height="30" aria-hidden="true"><defs><linearGradient id="brand" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--accent)"/><stop offset="1" stop-color="var(--accent-2)"/></linearGradient></defs><circle cx="190" cy="256" r="104" fill="none" stroke="url(#brand)" stroke-width="40"/><circle cx="190" cy="256" r="38" fill="var(--accent)"/><circle cx="322" cy="256" r="104" fill="none" stroke="url(#brand)" stroke-width="40" opacity="0.45"/></svg>
-      tinkerglass
+      tinkerglass{#if UNOFFICIAL_BETA}<span class="beta-tag">N3 beta · unofficial</span>{/if}
     </a>
     <!-- the app is the centrepiece: always in the middle, the same on every page; it is lit
          while you are in it, and a green dot on its corner says the mods run (the dot is out of
@@ -80,7 +94,12 @@
       {#if running}<span class="dot live" title="The mods are running"></span><span class="sr">(the mods are running)</span>{/if}
     </a>
     <nav class="row">
-      <a href={resolve("/mods")} aria-current={here("/mods/")}>Mods</a>
+      {#if UNOFFICIAL_BETA}
+        <a class="hide-xs" href={BETA_CORE_PR} target="_blank" rel="noopener">Core PR</a>
+        <a class="hide-xs" href={BETA_ANALOG_PR} target="_blank" rel="noopener">Analog PR</a>
+      {:else}
+        <a href={resolve("/mods")} aria-current={here("/mods/")}>Mods</a>
+      {/if}
       <a class="hide-xs" href={resolve("/about")} aria-current={here("/about/")}>About</a>
     </nav>
   </div>
@@ -95,7 +114,7 @@
         <h3>tinkerglass</h3>
         <ul>
           <li><a href={resolve("/app")}>App</a></li>
-          <li><a href={resolve("/mods")}>Mods</a></li>
+          {#if !UNOFFICIAL_BETA}<li><a href={resolve("/mods")}>Mods</a></li>{/if}
           <li><a href={resolve("/about")}>About, credits and licenses</a></li>
         </ul>
       </div>
@@ -107,11 +126,19 @@
         </ul>
       </div>
       <div class="col">
-        <h3>Community</h3>
-        <ul>
-          <li><a class="ext" href={DISCORD_URL}><Icon name="discord" size={16} /> Discord <span class="muted">· Chat and help</span></a></li>
-          <li><a class="ext" href="{REPO_URL}/issues"><Icon name="github" size={16} /> Issues <span class="muted">· Report a problem</span></a></li>
-        </ul>
+        {#if UNOFFICIAL_BETA}
+          <h3>Unofficial beta</h3>
+          <ul>
+            <li><a href={BETA_CORE_PR}>tinkerglass core PR #228 <span class="muted">· This port</span></a></li>
+            <li><a href={BETA_ANALOG_PR}>Analog FPV PR #28 <span class="muted">· The mod</span></a></li>
+          </ul>
+        {:else}
+          <h3>Community</h3>
+          <ul>
+            <li><a class="ext" href={DISCORD_URL}><Icon name="discord" size={16} /> Discord <span class="muted">· Chat and help</span></a></li>
+            <li><a class="ext" href="{REPO_URL}/issues"><Icon name="github" size={16} /> Issues <span class="muted">· Report a problem</span></a></li>
+          </ul>
+        {/if}
       </div>
     </div>
     <!-- toolya's attribution must stay in the footer (its AGPL section 7(b) term, see NOTICE) -->
@@ -120,6 +147,7 @@
         tinkerglass {VERSION} is <a class="plain" href="{REPO_URL}/blob/main/LICENSE">free software</a>, based on
         toolya - <a class="plain" href="https://toolya.dev">https://toolya.dev</a> and <a class="plain" href="https://github.com/grom-labs/natartos">natartos</a>,
         not affiliated with, authorized, or endorsed by DJI. No tracking.
+        {#if UNOFFICIAL_BETA}<b>This is an unofficial heavy-beta build and is not an official tinkerglass release.</b>{/if}
       </span>
     </p>
   </div>
@@ -131,6 +159,9 @@
   /* stay on screen while scrolling, on every page */
   .banners { position: sticky; top: 0; z-index: 10; }
   .preview { background: var(--warn-soft); color: var(--ink); font-size: 15px; padding-block: 8px; border-bottom: 3px solid var(--warn); }
+  .preview.unofficial { background: var(--bad-soft); border-bottom-color: var(--bad); }
+  .preview.unofficial .pv-top :global(svg) { color: var(--bad); }
+  .beta-tag { margin-left: 8px; padding: 2px 7px; border-radius: 999px; background: var(--bad-soft); color: var(--bad); font-size: 12px; font-weight: 700; vertical-align: middle; }
   .preview a { color: inherit; text-decoration: underline; }
   .preview .pv-top { padding-block: 4px; display: flex; gap: 8px; align-items: center; color: var(--ink); }
   .preview .pv-top :global(svg) { color: var(--warn); flex: none; }

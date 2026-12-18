@@ -7,7 +7,7 @@
   import { app, localModIds } from "#web/app.svelte.ts";
   import { isAlpha, isCore, modMaturity, requiredIds, supportsFirmware, supportsPlatform, type Manifest } from "#core/mod/manifest.ts";
   import { targetPlatform } from "#core/contract.ts";
-  import { IS_DEV, PREVIEW_PR, SOURCE } from "#web/site.ts";
+  import { IS_DEV, PREVIEW_PR, SOURCE, UNOFFICIAL_BETA } from "#web/site.ts";
   import Icon, { type IconName } from "./Icon.svelte";
   import MarketplaceInstall from "./MarketplaceInstall.svelte";
   import ExperimentalWarning from "./ExperimentalWarning.svelte";
@@ -48,8 +48,8 @@
   const go = (ram: boolean) => app.install([...new Set([...chosen, ...required.keys()])], { ram });
 </script>
 
-{#if localModIds.length || app.status?.mods?.some((mod) => mod.kind !== "core") ||
-    (app.bundle && !app.bundle.meta.mods.some((mod) => !isCore(mod.manifest.id)))}
+{#if !UNOFFICIAL_BETA && (localModIds.length || app.status?.mods?.some((mod) => mod.kind !== "core") ||
+    (app.bundle && !app.bundle.meta.mods.some((mod) => !isCore(mod.manifest.id))))}
   <MarketplaceInstall />
 {:else}
 <div class="stack">
@@ -74,7 +74,13 @@
       <span>Preload libraries and the boot launcher go flat into /vendor (via the dji_services channel), the rest into /data/tinkerglass/current. Experimental; the "try" mode is not available.</span>
     </div>
   {/if}
-  {#if !reinstall}
+  {#if UNOFFICIAL_BETA}
+    <div class="note warn" data-testid="beta-install-note">
+      <Icon name="alert" />
+      <strong>Unofficial heavy beta: N3 port + Analog FPV.</strong>
+      <span>Not official tinkerglass. Goggles N3 on firmware 01.00.0900 only. Analog FPV is preselected below; expect breakage.</span>
+    </div>
+  {:else if !reinstall}
     <ExperimentalWarning />
   {/if}
 

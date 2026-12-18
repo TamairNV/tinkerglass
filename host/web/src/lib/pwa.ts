@@ -26,6 +26,7 @@ export interface SiteKind {
   preview: boolean;
   pr?: string;
   dev?: boolean;
+  beta?: boolean;
 }
 
 export interface WebManifest {
@@ -46,9 +47,11 @@ export interface WebManifest {
 export function webManifest(site: SiteKind): WebManifest {
   const pr = site.pr ? ` #${site.pr}` : "";
   return {
-    name: site.preview ? site.dev ? "tinkerglass development (unstable)" : `tinkerglass preview${pr} (unchecked code)` : "tinkerglass",
-    short_name: site.preview ? site.dev ? "tg dev" : `tg preview${pr}` : "tinkerglass",
-    description: "Install and manage mods on DJI Goggles 3 over USB.",
+    name: site.beta ? "tinkerglass N3 beta (unofficial, heavy beta)"
+      : site.preview ? site.dev ? "tinkerglass development (unstable)" : `tinkerglass preview${pr} (unchecked code)` : "tinkerglass",
+    short_name: site.beta ? "tg N3 beta" : site.preview ? site.dev ? "tg dev" : `tg preview${pr}` : "tinkerglass",
+    description: site.beta ? "Unofficial heavy beta: Goggles N3 tinkerglass + Analog FPV installer. Not official tinkerglass."
+      : "Install and manage mods on DJI Goggles 3 over USB.",
     start_url: "app/",
     scope: "./",
     display: "standalone",

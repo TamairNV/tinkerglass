@@ -34,7 +34,7 @@ import { stopFlatSession } from "#core/flatsession.ts";
 import type { ServiceRunner } from "#core/vendorpush.ts";
 import { connection } from "./connection.svelte.ts";
 import { timeline, type Timeline } from "./progress.ts";
-import { BUNDLE_PATH, BUNDLE_SHA256, PREVIEW_PR, SOURCE } from "./site.ts";
+import { BETA_MODS, BUNDLE_PATH, BUNDLE_SHA256, PREVIEW_PR, SOURCE, UNOFFICIAL_BETA } from "./site.ts";
 import { BUSY_LOCK } from "./update.svelte.ts";
 import { WebAdbDevice, grantedAdbDevice, sameUsbDevice } from "./webadb.ts";
 import { downloadBrowserMod, downloadSelectedMod, trustedMod } from "./mod-proxy.ts";
@@ -1078,7 +1078,12 @@ class App {
   /** Mods to preselect: what is installed, else the bundle's defaults. */
   selection(): string[] {
     const inst = (this.status?.mods ?? []).filter((m) => m.kind !== "core").map((m) => m.id);
-    return inst.length ? inst : this.bundle ? defaultSelection(this.bundle, this.fw?.platform) : [];
+    if (inst.length) return inst;
+    const base = this.bundle ? defaultSelection(this.bundle, this.fw?.platform) : [];
+    if (!UNOFFICIAL_BETA || !this.bundle) return base;
+    const ids = new Set(base);
+    for (const id of BETA_MODS) if (this.bundle.meta.mods.some((m) => m.manifest.id === id)) ids.add(id);
+    return [...ids];
   }
 
   /** Let go of the USB connection, nothing else: no command goes to the goggles, the mods and

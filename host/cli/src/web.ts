@@ -248,7 +248,7 @@ register("web", {
         zip = ciBundle(sha);
       }
     }
-    if (staticBuild) {
+    if (staticBuild && !process.env.VITE_TG_UNOFFICIAL_BETA) {
       const bundle = await readBundle(new Uint8Array(readFileSync(zip)), "local");
       if (bundle.meta.mods.some(({ manifest }) => !isCore(manifest.id)))
         throw new Error("static sites require a core-only bundle; build one with ./tg dev build --core-only");

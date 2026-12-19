@@ -1044,13 +1044,15 @@ class App {
   /** The running session does it, asked over the link. The page loses USB and picks the
    *  goggles up again once they are back. */
   reboot = () => this.guard("Rebooting", async () => {
-    await this.link!.power(false);
+    if (!this.link) throw new Error("rebooting needs the tinkerglass USB control link");
+    await this.link.power(false);
     this.log("the goggles are rebooting");
   });
 
   /** They stay off until the power button. */
   powerOff = () => this.guard("Switching off", async () => {
-    await this.link!.power(true);
+    if (!this.link) throw new Error("switching off needs the tinkerglass USB control link");
+    await this.link.power(true);
     this.log("the goggles are switching off");
   });
 

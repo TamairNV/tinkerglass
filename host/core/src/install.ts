@@ -23,6 +23,8 @@ export interface InstallOpts {
   step?: (s: Step) => void;
   progress?: (done: number, total: number) => void;
   healthTimeoutMs?: number;
+  /** test hook: how long a start may take to show a running session */
+  startGraceMs?: number;
   /** label for the device journal, e.g. "web 0.1.0" */
   client?: string;
   /** the one-time natartos migration: look for natartos and its leftovers, remove them with a
@@ -317,7 +319,7 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
   log(`waiting for the health check (${device.limits.health_check_s} s after the UI started)…`);
   const after = await waitHealthy(dev, {
     log, timeoutMs: opts.healthTimeoutMs, progress: opts.session, running: opts.running,
-    notUi: switched ? oldUi : undefined, dir: plan.dir,
+    notUi: switched ? oldUi : undefined, dir: plan.dir, startGraceMs: opts.startGraceMs,
   });
 
   opts.step?.("finish");

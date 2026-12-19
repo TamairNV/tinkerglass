@@ -17,6 +17,8 @@ export class FakeGoggles implements Device {
   switchable = true;
   /** the mode at each `runcon` (the switch into the boot domain is denied under enforcing) */
   readonly runconModes: string[] = [];
+  /** extra environment for host-tgd runs (e.g. TG_TEST_HEALTH_MS) */
+  env: Record<string, string> = {};
   /** Android properties returned by `getprop <key>` (defaults to Goggles 3 fw 01.00.1600). */
   props: Record<string, string> = {
     "ro.product.device": "e3t_zv902",
@@ -56,7 +58,7 @@ export class FakeGoggles implements Device {
     // /vendor remounts (natartos removal) are simulated; tgd has its own (TG_HOST)
     if (/^mount -o remount,r[ow] \/vendor$/.test(cmd)) return { out: "", code: 0 };
     if (cmd === "grep ' /vendor ' /proc/mounts") return { out: "/dev/block/x /vendor ext4 ro,seclabel 0 0\n", code: 0 };
-    const r = spawnSync("sh", ["-c", this.map(cmd)], { env: fakeEnv(this.root), encoding: "utf8", timeout: 30000 });
+    const r = spawnSync("sh", ["-c", this.map(cmd)], { env: { ...fakeEnv(this.root), ...this.env }, encoding: "utf8", timeout: 30000 });
     return { out: (r.stdout ?? "") + (r.stderr ?? ""), code: r.status ?? -1 };
   }
 

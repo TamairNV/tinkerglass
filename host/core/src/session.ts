@@ -120,6 +120,8 @@ export interface WatchOpts {
   /** a UI pid to ignore (the one before a reload) */
   notUi?: number | null;
   dir?: string;
+  /** how long a session that was never seen running may take to appear (tests under load) */
+  startGraceMs?: number;
 }
 
 /** How long a session that was never seen running may take to appear before it counts as
@@ -162,7 +164,7 @@ export async function waitHealthy(dev: Device, o: WatchOpts): Promise<TgdStatus 
       // the session ended: failed. A detached tgd takes the session lock a moment after
       // `start` returned, so "not running" counts only once it ran, or after a grace period.
       if (s?.session.running) seen = true;
-      else if (seen || Date.now() - t0 >= START_GRACE_MS) return s;
+      else if (seen || Date.now() - t0 >= (o.startGraceMs ?? START_GRACE_MS)) return s;
     } catch (e) {
       o.log(`waiting: ${e instanceof Error ? e.message : e}`);
     }

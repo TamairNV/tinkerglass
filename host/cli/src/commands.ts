@@ -679,7 +679,11 @@ register("start", {
     const flat = await openFlatRunner(fw, progress(a, out), serial(a));
     const o = { log: progress(a, out), runService: flat.runService };
     let r;
-    try { r = a.flags.has("full") ? await startSession(dev, o) : await reloadSession(dev, o); }
+    try {
+      // flat layout has no tgd restart: --full is the stop-and-start reload path
+      r = a.flags.has("full") && fw.installLayout !== "vendor_flat"
+        ? await startSession(dev, o) : await reloadSession(dev, o);
+    }
     finally { await flat.close(); }
     out(r.ok ? "running and healthy"
       : r.status?.session.running ? "not healthy after 90 s; see ./tg logs" : `stopped: ${r.status?.last_crash ?? "see ./tg logs"}`,

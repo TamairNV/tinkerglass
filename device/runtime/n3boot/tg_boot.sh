@@ -73,7 +73,15 @@ reap_console_apps() {
         log "reaped ${p#*:} (${p%%:*})"
     done
     [ -z "$pids" ] && return 0
-    sleep 1
+    # wait up to 5 s for them to leave by themselves (a DVR clip may still be muxing), then SIGKILL
+    n=0
+    while [ $n -lt 20 ]; do
+        alive=""
+        for pid in $pids; do kill -0 $pid 2>/dev/null && alive="$alive $pid"; done
+        [ -z "$alive" ] && break
+        sleep 0.25
+        n=$((n + 1))
+    done
     for pid in $pids; do
         kill -0 $pid 2>/dev/null || continue
         kill -9 $pid 2>/dev/null

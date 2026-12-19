@@ -23,6 +23,8 @@ export interface EnableOpts {
   /** Called after the handshake; return false to stop before enabling. */
   confirmFirmware: (fw: FirmwareInfo) => Promise<boolean>;
   allowScan?: boolean;
+  /** how long the N3 gets to leave USB after its command gave no reply (tests) */
+  switchMs?: number;
   /** Override N3 detection (default: the handshake platform has an n3_adb config, i.e. zv300). */
   isN3?: (hs: { device?: string; firmware?: string }) => boolean;
 }
@@ -39,7 +41,8 @@ export class UsbClaimError extends Error {
 type Pipe = { iface: number; epOut: number; epIn: number };
 
 export function adbInterfacePresent(d: USBDevice): boolean {
-  for (const intf of d.configuration?.interfaces ?? [])
+  // a device that is not open yet has no active configuration, only the list
+  for (const intf of d.configuration?.interfaces ?? d.configurations?.flatMap((c) => c.interfaces) ?? [])
     for (const alt of intf.alternates)
       if (alt.interfaceClass === 0xff && alt.interfaceSubclass === 0x42 && alt.interfaceProtocol === 0x01) return true;
   return false;
@@ -123,7 +126,7 @@ async function sendUntilGone(usb: USB, d: USBDevice, pipe: Pipe, pkts: Uint8Arra
 }
 
 /** Run the N3's allowed ADB command over dji_blackbox; returns its cmd_id once it ran. */
-async function enableN3(usb: USB, d: USBDevice, pipe: Pipe, n3: N3Adb, log: (s: string) => void): Promise<number> {
+async function enableN3(usb: USB, d: USBDevice, pipe: Pipe, n3: N3Adb, log: (s: string) => void, switchMs = 15000): Promise<number> {
   const link = makeUsbBlackboxLink(d as unknown as Parameters<typeof makeUsbBlackboxLink>[0], pipe.epOut, pipe.epIn);
   const opts = { timeoutMs: 8000, retries: 8, busyDelayMs: 400 };
   // a fresh unit has no boot-adb.sh: the allowed command would run nothing
@@ -143,8 +146,10 @@ async function enableN3(usb: USB, d: USBDevice, pipe: Pipe, n3: N3Adb, log: (s: 
       throw new Error(`could not send the N3 ADB command over USB: ${e instanceof Error ? e.message : String(e)}`);
     }
     if (st === null) {
-      // The switch usually cuts the reply off. The event can trail the failed read.
-      for (let i = 0; i < 20 && !gone; i++) await sleep(100);
+      // The switch usually cuts the reply off. The event can trail the failed read, and goggles
+      // that just started switch seconds later (fw 0900: not within 2 s), so look for ADB too.
+      const switched = async () => gone || (await usb.getDevices().catch(() => [])).some((x) => x !== d && x.vendorId === contract.usb.vid && adbInterfacePresent(x));
+      for (const end = Date.now() + switchMs; !gone && Date.now() < end;) { if (await switched()) gone = true; else await sleep(100); }
       if (!gone) throw new Error("the goggles did not switch to ADB: no reply from the command and no USB disconnect; try again");
       log("the goggles left USB to switch to ADB");
     } else if (st === 0x00 || st === 0xe8) {
@@ -210,7 +215,7 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
   let cmdId: number | null;
   if (useN3) {
     try {
-      cmdId = await enableN3(usb, d, live, (fw.n3Adb ?? n3AdbConfig("zv300"))!, log);
+      cmdId = await enableN3(usb, d, live, (fw.n3Adb ?? n3AdbConfig("zv300"))!, log, opts.switchMs);
     } catch (e) {
       try { await d.close(); } catch { /* ignore */ }
       throw e;

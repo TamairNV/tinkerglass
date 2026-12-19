@@ -98,6 +98,7 @@ function fakeUsbSession(handshakeXml: string, n3Answer = 0x00) {
     },
   } as unknown as USBDevice;
   const usb = {
+    async getDevices() { return [dev]; },
     addEventListener(type: string, fn: (e: USBConnectionEvent) => void) { if (type === "disconnect") listeners.add(fn); },
     removeEventListener(type: string, fn: (e: USBConnectionEvent) => void) { if (type === "disconnect") listeners.delete(fn); },
   } as unknown as USB;

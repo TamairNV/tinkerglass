@@ -1025,6 +1025,7 @@ class App {
   };
 
   private bootStartNow = (on: boolean) => this.guard(on ? "Turning on start at power-on" : "Turning off start at power-on", async () => {
+    if (on && !this.status?.installed) throw new Error("tinkerglass is not installed");
     // an install from before boot.rc was always installed: reinstall once, then arm
     if (on && !this.status?.boot_start_installed) {
       if (this.status?.mods?.some((mod) => mod.kind !== "core")) {

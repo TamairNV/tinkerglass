@@ -219,6 +219,7 @@ export async function uninstallFlat(
       if (m) vendorDests.add(m[1]);
     }
   } catch { /* no manifest on device: nothing to remove */ }
+  vendorDests.add(cfg.boot_so);   // ours; also covers an uninstall cut off after flat.index was removed
   for (const p of await strayVendorFiles(dev, cfg, new Set()).catch(() => [])) vendorDests.add(p);
   // without flat.index the launcher stays stock if this shell is cut off mid-removal
   await shOk(dev, `rm -f ${shq(indexPath(cfg))} && sync`);

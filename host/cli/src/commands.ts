@@ -639,6 +639,10 @@ register(`${DEV}usb`, {
     const arg = a.pos[0];
     if (arg && !["on", "off", "switch"].includes(arg)) throw new Error("usage: tg dev usb [on|off|switch]");
     const dev = await connectDevice(serial(a));
+    if (deviceFirmware(dev).installLayout === "vendor_flat") {
+      out("USB mode is not available on the flat /vendor backend (the N3 stays on ADB)");
+      return 0;
+    }
     if (arg === "switch") {
       // the mode now, without a boot start (until the goggles restart): ADB drops for a few seconds
       const d = await enterUsbMode(dev, { log: progress(a, out), reconnect: () => connectDevice(serial(a)) });

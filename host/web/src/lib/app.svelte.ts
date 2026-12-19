@@ -384,15 +384,26 @@ class App {
         if (r.alreadyEnabled && await this.tryLink()) return;
         this.stage = "waiting";
         this.log("waiting for the goggles to come back in ADB mode…");
-        // they re-enumerate within a few seconds; look twice a second
-        for (let i = 0; i < 30 && !dev; i++) {
+        // they re-enumerate within a few seconds; look twice a second. The N3 runs the switch twice
+        // (its service channel does that to every command): wait until they stay for two seconds
+        const n3 = !!this.fw?.n3Adb;
+        let seen: USBDevice | undefined, same = 0;
+        for (let i = 0; i < (n3 ? 60 : 30) && !dev; i++) {
           await sleep(500);
-          try { if (await grantedAdbDevice()) dev = await WebAdbDevice.connect(false, undefined, this.fw?.platform); } catch { /* settling */ }
+          const d = (await grantedAdbDevice().catch(() => undefined))?.raw;
+          same = d && d === seen ? same + 1 : 0;
+          seen = d;
+          try { if (d && same >= (n3 ? 4 : 0)) dev = await WebAdbDevice.connect(false, undefined, this.fw?.platform); } catch { /* settling */ }
         }
         if (!dev) { this.needClick = true; this.screen = "start"; this.log("click Connect again to choose the goggles in ADB mode"); return; }
       }
       this.dev = dev;
-      await this.afterConnect();
+      try { await this.afterConnect(); } catch (e) {
+        this.log(`connecting once more after: ${e instanceof Error ? e.message : String(e)}`);
+        await dev.close();
+        this.dev = await WebAdbDevice.connect(false, undefined, this.fw?.platform);
+        await this.afterConnect();
+      }
     } catch (e) {
       this.screen = "start";
       throw e;

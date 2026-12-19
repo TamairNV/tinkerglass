@@ -299,6 +299,24 @@ static inline void *tg_sym_dynsym(const char *name, const void *self_addr, int i
     return q.out;
 }
 
+/* Whether two addresses lie in the same loaded object. Bionic's dladdr can fail
+ * for hidden data such as tg_sym_state, which would silently skip RTLD_NEXT. */
+typedef struct { const void *a, *b; int same; } tg_sym_same;
+static inline int tg_sym_same_cb(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    tg_sym_same *q = (tg_sym_same *)data;
+    if (tg_sym_in_loads(info, (uintptr_t)q->a) && tg_sym_in_loads(info, (uintptr_t)q->b)) {
+        q->same = 1;
+        return 1;
+    }
+    return 0;
+}
+static inline int tg_sym_same_object(const void *a, const void *b) {
+    tg_sym_same q = { a, b, 0 };
+    dl_iterate_phdr(tg_sym_same_cb, &q);
+    return q.same;
+}
+
 static inline void *tg_sym_lookup(const char *name, const void *self_addr, int is_next) {
     if (!name || !name[0]) return NULL;
     const void *key_self = is_next ? self_addr : NULL;
@@ -322,9 +340,7 @@ static inline void *tg_sym_lookup(const char *name, const void *self_addr, int i
         p = dlsym(RTLD_DEFAULT, name);
     } else {
         /* RTLD_NEXT is relative to the caller, which may differ from self. */
-        Dl_info caller, self;
-        if (!self_addr || (dladdr(&tg_sym_state, &caller) && dladdr(self_addr, &self) &&
-                           caller.dli_fbase == self.dli_fbase))
+        if (!self_addr || tg_sym_same_object(&tg_sym_state, self_addr))
             p = dlsym(RTLD_NEXT, name);
         if (self_addr && p == self_addr) p = NULL;
     }

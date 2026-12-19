@@ -252,6 +252,8 @@ export async function uninstallFlat(
   }
   const removed = [...vendorDests];
   await removeVendorFiles(dev, fw, removed, runService, log);
+  // program files under data_current are not user data (settings/data live elsewhere): remove them
+  await shOk(dev, `rm -rf ${shq(cfg.data_current)}`);
   // the UI's own files: this shell may not remove its sockets or state files, the UI's domain may
   await runService(`rm -rf ${shq(device.paths.run)}`);
   // no marker or lock left behind may disable the next boot or install

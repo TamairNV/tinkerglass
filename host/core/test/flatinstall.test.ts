@@ -321,6 +321,20 @@ test("install with bootStart clears a previous BOOT_OFF marker on flat", async (
   assert.equal(dev.files.has("/data/local/tmp/tg/DISABLED"), false);
 });
 
+test("uninstallFlat still removes the boot library when flat.index is gone", async () => {
+  const bundle = await fixture();
+  const stock = syntheticElf();
+  const patched = swapGpsHook(stock, { gps_soname: "gps.default.so", gps_needed: "/vendor/b.so" });
+  const fw = n3WithSyntheticGps(stock, patched);
+  const { dev, svc } = fakeDevice(stock);
+  await installFlat(dev, bundle, { mods: ["analog"], bootStart: false }, fw, svc, { bootHook: true });
+  dev.files.delete("/data/tinkerglass/current/flat.index");
+  const res = await uninstallFlat(dev, fw, svc);
+  assert.ok(res.removed.includes("/vendor/b.so"));
+  assert.equal(dev.files.has("/vendor/b.so"), false);
+  assert.deepEqual(dev.files.get("/vendor/lib64/gps.default.so")!.data, stock);
+});
+
 test("install()/uninstall() route vendor_flat firmware through the flat pipeline", async () => {
   const bundle = await fixture();
   const stock = syntheticElf();

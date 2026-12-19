@@ -242,6 +242,20 @@ test("a new version that fails to start is rolled back to the previous one", asy
   assert.ok(dev.files.has("/vendor/tg_loader.so"));
 });
 
+test("uninstallFlat restores a patched gps.default.so even when the backup is gone", async () => {
+  const bundle = await fixture();
+  const stock = syntheticElf();
+  const patched = swapGpsHook(stock, { gps_soname: "gps.default.so", gps_needed: "/vendor/b.so" });
+  const fw = n3WithSyntheticGps(stock, patched);
+  const { dev, svc } = fakeDevice(stock);
+  await installFlat(dev, bundle, { mods: ["analog"], bootStart: false }, fw, svc, { bootHook: true });
+  dev.files.delete("/data/tinkerglass/orig/gps.default.so");
+  const res = await uninstallFlat(dev, fw, svc);
+  assert.equal(res.gpsRestored, true);
+  assert.deepEqual(dev.files.get("/vendor/lib64/gps.default.so")!.data, stock);
+  assert.equal([...dev.files.keys()].filter((k) => k.startsWith("/vendor/tg_") || k === "/vendor/b.so").length, 0);
+});
+
 test("install()/uninstall() route vendor_flat firmware through the flat pipeline", async () => {
   const bundle = await fixture();
   const stock = syntheticElf();

@@ -8,6 +8,7 @@ import { shq, type Device } from "./device.ts";
 import { vendorIsRo, type ServiceRunner } from "./vendorpush.ts";
 
 export const FLAT_STATE_DIR = "/data/local/tmp/tg";
+const BOOT_OFF_FILE = `${FLAT_STATE_DIR}/BOOT_OFF`;
 
 export interface FlatSessionStatus {
   running: boolean;
@@ -104,7 +105,7 @@ export async function startFlatSession(
   if (st.running && st.healthy) return st;
   if (!st.running) await launcherEnded(dev, pollMs, log);
   log("starting the mods through /vendor/tg_boot.sh…");
-  const cmd = `/system/bin/sh ${cfg.boot_script} </dev/null >/dev/null 2>&1 &`;
+  const cmd = `/system/bin/sh ${cfg.boot_script} start </dev/null >/dev/null 2>&1 &`;
   await runService(cmd);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() <= deadline) {
@@ -142,6 +143,12 @@ export async function stopFlatSession(dev: Device, opts: FlatSessionOpts = {}): 
 export async function setFlatBootDisabled(dev: Device, disabled: boolean): Promise<void> {
   if (disabled) await dev.sh(`mkdir -p ${shq(FLAT_STATE_DIR)} && touch ${shq(`${FLAT_STATE_DIR}/DISABLED`)}`);
   else await dev.sh(`rm -f ${shq(`${FLAT_STATE_DIR}/DISABLED`)}`);
+}
+
+/** Start at power-on off, manual starts still allowed (the launcher's BOOT_OFF marker). */
+export async function setFlatBootOff(dev: Device, off: boolean): Promise<void> {
+  if (off) await dev.sh(`mkdir -p ${shq(FLAT_STATE_DIR)} && touch ${shq(BOOT_OFF_FILE)}`);
+  else await dev.sh(`rm -f ${shq(BOOT_OFF_FILE)}`);
 }
 
 export interface FlatIndexInfo {
@@ -185,6 +192,7 @@ export async function flatTgdStatus(dev: Device, fw: FirmwareInfo): Promise<TgdS
   try { gpsPatched = md5Hex(await dev.pull(cfg.gps_lib)) === cfg.gps_md5_patched.toLowerCase(); }
   catch { gpsPatched = false; }
   const disabled = (await dev.sh(`test -e ${shq(`${FLAT_STATE_DIR}/DISABLED`)}`)).code === 0;
+  const bootOff = (await dev.sh(`test -e ${shq(BOOT_OFF_FILE)}`)).code === 0;
   const mounts = await dev.sh("mount");
   const crash = await dev.sh(`cat ${shq("/data/tinkerglass/run/crash")} 2>/dev/null`).catch(() => ({ out: "", code: 1 }));
   const lastCrash = crash.code === 0 && crash.out.trim() ? crash.out.trim().split("\n")[0] : null;
@@ -198,7 +206,7 @@ export async function flatTgdStatus(dev: Device, fw: FirmwareInfo): Promise<TgdS
     other_versions: [],
     boot_start_installed: gpsPatched,
     boot_trigger: gpsPatched,
-    armed: gpsPatched && !disabled,
+    armed: gpsPatched && !disabled && !bootOff,
     disabled,
     attempts: 0,
     attempts_max: device.limits.boot_attempts_max,

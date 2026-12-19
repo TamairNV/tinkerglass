@@ -210,11 +210,15 @@ test("flat boot/session control functions use the flat backend", async () => {
   const r = await startSession(dev, { log: () => {}, runService, healthTimeoutMs: 200 });
   assert.equal(r.ok, true);
   assert.deepEqual(await setBootStart(dev, false), { ok: true, boot: "off" });
-  assert.equal(dev.files.has("/data/local/tmp/tg/DISABLED"), true);
-  assert.deepEqual(await setBootStart(dev, true), { ok: true, boot: "armed" });
+  assert.equal(dev.files.has("/data/local/tmp/tg/BOOT_OFF"), true, "autostart off, manual start still allowed");
   assert.equal(dev.files.has("/data/local/tmp/tg/DISABLED"), false);
+  assert.deepEqual(await setBootStart(dev, true), { ok: true, boot: "armed" });
+  assert.equal(dev.files.has("/data/local/tmp/tg/BOOT_OFF"), false);
   assert.deepEqual(await setBootMode(dev, "off"), { ok: true, boot: "off" });
+  assert.equal(dev.files.has("/data/local/tmp/tg/BOOT_OFF"), true);
   assert.deepEqual(await setBootMode(dev, "on"), { ok: true, boot: "armed" });
+  assert.equal(dev.files.has("/data/local/tmp/tg/BOOT_OFF"), false);
+  await setBootMode(dev, "off");
   const safe = await setSafeMode(dev, true);
   assert.equal(safe.ok, true);
   assert.equal(dev.files.has("/data/local/tmp/tg/DISABLED"), true);

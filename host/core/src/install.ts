@@ -10,7 +10,7 @@ import { fitsRamInstall, makePlan, type Plan, type Selection } from "./plan.ts";
 import { requireInstallable, requirePermissive } from "./selinux.ts";
 import { installFlat, readFlatSnapshot, rollbackFlat, sweepFlat, uninstallFlat } from "./flatinstall.ts";
 import type { ServiceRunner } from "./vendorpush.ts";
-import { setFlatBootDisabled, startFlatSession, stopFlatSession } from "./flatsession.ts";
+import { flatTgdStatus, setFlatBootDisabled, setFlatBootOff, startFlatSession, stopFlatSession } from "./flatsession.ts";
 import { kv, sessionView, waitHealthy, type SessionProgress } from "./session.ts";
 
 export type Step = "check" | "prepare" | "upload" | "commit" | "start" | "health" | "finish";
@@ -495,7 +495,8 @@ export async function writeData(dev: Device, mod: string, file: string, data: Ui
 export async function setBootStart(dev: Device, on: boolean) {
   if (dev.firmware?.installLayout === "vendor_flat") {
     requireInstallable(dev);
-    await setFlatBootDisabled(dev, !on);
+    await setFlatBootDisabled(dev, false);
+    await setFlatBootOff(dev, !on);
     return { ok: true, boot: on ? "armed" : "off" };
   }
   requirePermissive(dev);
@@ -509,7 +510,9 @@ export async function setSafeMode(dev: Device, on: boolean) {
     requireInstallable(dev);
     if (on) await stopFlatSession(dev, { log: () => {} });
     await setFlatBootDisabled(dev, on);
-    return { ok: true, boot: on ? "off" : "armed" };
+    if (on) return { ok: true, boot: "off" };
+    const st = dev.firmware ? await flatTgdStatus(dev, dev.firmware).catch(() => null) : null;
+    return { ok: true, boot: st?.armed ? "armed" : "off" };
   }
   if (!on) requirePermissive(dev);
   if (on) await tgd(dev, "stop");
@@ -529,7 +532,8 @@ export async function setBootMode(dev: Device, mode: BootMode) {
   if (mode === "never") return setSafeMode(dev, true);
   if (dev.firmware?.installLayout === "vendor_flat") {
     requireInstallable(dev);
-    await setFlatBootDisabled(dev, mode !== "on");
+    await setFlatBootDisabled(dev, false);
+    await setFlatBootOff(dev, mode !== "on");
     return { ok: true, boot: mode === "on" ? "armed" : "off" };
   }
   requirePermissive(dev);

@@ -5,6 +5,7 @@
 # /vendor preloads. Kill switch: touch /data/local/tmp/tg/DISABLED (b.so then does nothing).
 # If the modded UI dies and nothing replaced it, the stock UI is started again.
 S=/data/local/tmp/tg
+MODE=${1:-boot}
 LOG=$S/boot.log
 log() { echo "[boot $(date +%T)] $1" >> $LOG 2>/dev/null; }
 LOG_MAX=65536       # /data is flash: the boot log must not grow without bound
@@ -14,6 +15,7 @@ mkdir -p $S 2>/dev/null
 log "start ctx=$(cat /proc/self/attr/current 2>/dev/null)"
 [ "$(cat /sys/devices/platform/soc/soc:bootmode/bootmode 2>/dev/null)" = "1" ] && { log "charger mode, skip"; exit 0; }
 [ -f $S/DISABLED ] && { log "DISABLED, stay stock"; exit 0; }
+[ "$MODE" = boot ] && [ -f $S/BOOT_OFF ] && { log "start at power-on is off, stay stock"; exit 0; }
 
 # One launcher at a time. The blackbox RCE executes each command twice (DUML retransmit)
 # and service retries can resend it; without this lock two launchers wait for the stock
@@ -54,6 +56,7 @@ while [ $n -lt 60 ] && ! pidof dji_glasses >/dev/null; do sleep 1; n=$((n + 1));
 pidof dji_glasses >/dev/null || { log "no stock dji_glasses after 60s, abort"; exit 0; }
 sleep 3
 [ -f $S/DISABLED ] && { log "DISABLED, stay stock"; exit 0; }
+[ "$MODE" = boot ] && [ -f $S/BOOT_OFF ] && { log "start at power-on is off, stay stock"; exit 0; }
 
 P=""
 N=0

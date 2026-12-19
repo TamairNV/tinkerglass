@@ -69,7 +69,7 @@ test("flatTgdStatus builds tgd-shaped status from flat.index, health and gps che
   const fw = firmwareInfo("01.00.0900", "zv300");
   const patchedMd5 = md5Hex(new TextEncoder().encode("PATCHED-GPS"));
   const f = { ...fw, flat: { ...fw.flat!, gps_md5_patched: patchedMd5 } };
-  const { dev } = fakeDevice(true, true, false);
+  const { dev, files } = fakeDevice(true, true, false);
   dev.firmware = f;
   const s = await flatTgdStatus(dev, f);
   assert.ok(s);
@@ -87,6 +87,8 @@ test("flatTgdStatus builds tgd-shaped status from flat.index, health and gps che
   // via AdbGoggles.status
   const s2 = await new AdbGoggles(dev).status();
   assert.equal(s2?.installed, true);
+  files.set("/data/local/tmp/tg/BOOT_OFF", new Uint8Array());
+  assert.equal((await flatTgdStatus(dev, f))!.armed, false, "autostart off while manual start remains possible");
 });
 
 test("flatTgdStatus reports disabled/uninstalled and ignores non-flat firmware", async () => {

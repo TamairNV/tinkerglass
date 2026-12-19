@@ -6,6 +6,7 @@ import { device, firmwareInfo, type FirmwareInfo } from "../src/contract.ts";
 import type { Device, ShellResult } from "../src/device.ts";
 import { installFlat, readFlatSnapshot, uninstallFlat } from "../src/flatinstall.ts";
 import { getConfig, install, uninstall } from "../src/install.ts";
+import { readInstalledMods } from "../src/mod/installed.ts";
 import { log as tgdLog } from "../src/tgd.ts";
 import { md5Hex, swapGpsHook, type GpsPatchConfig } from "../src/gpshook.ts";
 import { validateManifest, type Manifest } from "../src/mod/manifest.ts";
@@ -79,6 +80,14 @@ function fakeDevice(stockGps: Uint8Array) {
       }
       const gone = /^test ! -e '([^']+)'$/.exec(cmd);
       if (gone) return { out: "", code: files.has(gone[1]) ? 1 : 0 };
+      const exists = /^test -e '([^']+)'$/.exec(cmd);
+      if (exists) return { out: "", code: files.has(exists[1]) ? 0 : 1 };
+      const head = /^head -c (\d+) '([^']+)'$/.exec(cmd);
+      if (head) {
+        const e = files.get(head[2]);
+        if (!e) return { out: "", code: 1 };
+        return { out: new TextDecoder().decode(e.data.subarray(0, Number(head[1]))), code: 0 };
+      }
       if (cmd.startsWith("stat -c '%a %n' ")) {
         const out = [...files.entries()].map(([p, e]) => `${e.mode.padStart(4, "0")} ${p}`).join("\n") + "\n";
         return { out, code: 0 };
@@ -276,6 +285,23 @@ test("flat config and logs run tgd from the /data copy with TG_CURRENT_DIR", asy
   assert.ok(seen[0].includes("config get 'analog'"), seen[0]);
   assert.equal(await tgdLog(dev, 10), "line one\nline two\n");
   assert.ok(seen[1].includes("/data/tinkerglass/log/tinkerglass.log"), seen[1]);
+});
+
+test("readInstalledMods reads a flat install snapshot", async () => {
+  const bundle = await fixture();
+  const stock = syntheticElf();
+  const patched = swapGpsHook(stock, { gps_soname: "gps.default.so", gps_needed: "/vendor/b.so" });
+  const fw = n3WithSyntheticGps(stock, patched);
+  const { dev, svc } = fakeDevice(stock);
+  await installFlat(dev, bundle, { mods: ["analog"], bootStart: false }, fw, svc, { bootHook: true });
+  dev.firmware = fw;
+  const snap = await readInstalledMods(dev);
+  assert.ok(snap);
+  assert.equal(snap!.dir, fw.flat!.data_current);
+  assert.equal(snap!.version, "0.1.0");
+  assert.deepEqual(snap!.mods.map((m) => m.id), ["analog"]);
+  assert.equal(snap!.mods[0].release, null);
+  assert.equal(snap!.flat?.["mods/analog/release.json"], undefined);
 });
 
 test("install()/uninstall() route vendor_flat firmware through the flat pipeline", async () => {

@@ -43,24 +43,33 @@ export interface FlatPlan {
 
 export interface FlatIndexFile { dest: string; mode: string; hash: string; size: number }
 
-/** The file entries of an installed flat.index, checked. Used to read a previous install back. */
-export function flatIndexFiles(text: string, cfg: FlatInstallConfig): { all: FlatIndexFile[] } {
+/** The file entries of an installed flat.index, checked, with bundle paths where they can be
+ *  derived (data files, preloads, boot assets and executables via flatBinName). */
+export function flatIndexFiles(text: string, cfg: FlatInstallConfig): {
+  files: Map<string, FlatIndexFile>; all: FlatIndexFile[]; find: (path: string) => FlatIndexFile | undefined;
+} {
+  const lines = text.split("\n").map((line) => line.split(" "));
+  const source = new Map<string, string>([[cfg.boot_so, "lib/b.so"], [cfg.boot_script, "boot.sh"]]);
+  for (const f of lines) if (f[0] === "preload" && f.length === 3) source.set(f[1], f[2]);
+  const files = new Map<string, FlatIndexFile>(), vendor = new Map<string, FlatIndexFile>();
   const safe = (path: string) => /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(path) && !path.split("/").some((part) => part === "." || part === "..");
-  const all: FlatIndexFile[] = [];
-  const seen = new Set<string>();
-  for (const f of text.split("\n").map((line) => line.split(" "))) {
+  for (const f of lines) {
     if (f[0] !== "file") continue;
     const [, kind, dest, mode, hash, size] = f;
-    const data = kind === "data" && !!dest?.startsWith(`${cfg.data_current}/`) && safe(dest.slice(cfg.data_current.length + 1));
-    const vendor = kind === "vendor" && /^\/vendor\/[A-Za-z0-9._-]+$/.test(dest ?? "");
-    if (f.length !== 6 || !(data || vendor) || !/^[0-7]{3,4}$/.test(mode ?? "") ||
-        !/^[0-9a-f]{64}$/.test(hash ?? "") || !/^\d+$/.test(size ?? "") || !Number.isSafeInteger(Number(size)) ||
-        seen.has(dest) || all.length >= device.limits.max_files)
+    const data = kind === "data" && !!dest?.startsWith(`${cfg.data_current}/`);
+    const vendorEntry = kind === "vendor" && /^\/vendor\/[A-Za-z0-9._-]+$/.test(dest ?? "");
+    if (f.length !== 6 || !(data || vendorEntry) || !/^[0-7]{3,4}$/.test(mode ?? "") ||
+        !/^[0-9a-f]{64}$/.test(hash ?? "") || !/^\d+$/.test(size ?? "") || !Number.isSafeInteger(Number(size)))
       throw new Error("invalid installed index file");
-    seen.add(dest);
-    all.push({ dest, mode: mode.padStart(4, "0"), hash, size: Number(size) });
+    const path = data ? dest.slice(cfg.data_current.length + 1) : source.get(dest);
+    if ((path !== undefined && (!safe(path) || files.has(path))) || vendor.has(dest) ||
+        files.size + vendor.size >= device.limits.max_files)
+      throw new Error("invalid installed index file");
+    const entry: FlatIndexFile = { dest, mode: mode.padStart(4, "0"), hash, size: Number(size) };
+    if (path !== undefined) files.set(path, entry);
+    else vendor.set(dest, entry);
   }
-  return { all };
+  return { files, all: [...files.values(), ...vendor.values()], find: (path) => files.get(path) ?? vendor.get(flatBinName(path, cfg) ?? "") };
 }
 
 /** Preload path in Plan.index (`preload <path>` lines, loader first). */

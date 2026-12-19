@@ -9,7 +9,7 @@
   import { sha256Hex } from "#core/bundle.ts";
   import { device } from "#core/contract.ts";
   import { connectControl, openInterface, Role, USB_PROTOCOL } from "#core/link.ts";
-  import type { InstalledMod, InstalledMods } from "#core/mod/installed.ts";
+  import { installedPath, type InstalledMod, type InstalledMods } from "#core/mod/installed.ts";
   import { app } from "#web/app.svelte.ts";
   import { installedPanelAsset, PanelHost, PanelPreferences, type PanelOperations } from "#web/panel-host.ts";
   import { panelDocument, panelHeight } from "#web/panel-frame.ts";
@@ -114,7 +114,7 @@
           const entry = installedPanelAsset(mod.id, mod.local?.meta.files ?? mod.release?.files ?? [], path);
           if (entry) {
             const goggles = current();
-            const fullPath = `${device.paths.vendor_root}/${snapshot.dir}/${entry.path}`;
+            const fullPath = installedPath(snapshot, entry.path);
             const bytes = app.link && goggles.via === "link"
               ? await app.link.readWhole(fullPath, entry.size + 1)
               : await goggles.readFile(fullPath, entry.size + 1);

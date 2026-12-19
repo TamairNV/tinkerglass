@@ -75,8 +75,8 @@
           "$comment_build": "build from analog-n3 (mods/manifest.toml, findings/root-and-security/selinux-and-injection.md); confirm on a live unit (kit test S1).",
           "build": "10.00.59.41",
           "incremental": "29024",
-          "boot_start": false,
-          "boot_start_note": "no boot hook is verified on zv300"
+          "boot_start": true,
+          "boot_start_note": "zv300 start at power-on uses the patched gps.default.so boot hook and the launcher's DISABLED kill switch; boot_start_installed means the hook is present and armed means it is not disabled"
         }
       }
     }

@@ -1,7 +1,7 @@
 // tgd-shaped status adapter for the flat /vendor backend (Goggles N3).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { firmwareInfo } from "../src/contract.ts";
+import { device, firmwareInfo } from "../src/contract.ts";
 import type { Device, ShellResult } from "../src/device.ts";
 import { flatTgdStatus, parseFlatIndex } from "../src/flatsession.ts";
 import { AdbGoggles } from "../src/goggles.ts";

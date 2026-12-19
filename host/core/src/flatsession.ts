@@ -1,7 +1,7 @@
 // Session control for the enforcing flat /vendor backend (Goggles N3): the boot launcher
 // /vendor/tg_boot.sh starts the modded UI; the host triggers it through dji_services, reads the
 // pid from /data/local/tmp/tg/ui.pid and stops it with /data/local/tmp/tg/stop.
-import type { FirmwareInfo } from "./contract.ts";
+import { device, type FirmwareInfo } from "./contract.ts";
 import { md5Hex } from "./gpshook.ts";
 import type { TgdStatus } from "./tgd.ts";
 import { shq, type Device } from "./device.ts";
@@ -201,7 +201,7 @@ export async function flatTgdStatus(dev: Device, fw: FirmwareInfo): Promise<TgdS
     armed: gpsPatched && !disabled,
     disabled,
     attempts: 0,
-    attempts_max: 0,
+    attempts_max: device.limits.boot_attempts_max,
     build: { current: info.version, installed: null },
     last_boot: null,
     last_crash: lastCrash,

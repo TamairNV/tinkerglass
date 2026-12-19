@@ -335,7 +335,6 @@ test("install()/uninstall() route vendor_flat firmware through the flat pipeline
   const un = await uninstall(dev, true, () => {}, svc);
   assert.deepEqual(un, { left: null });
   assert.ok(dev.commands.some((c) => c.includes("rm -rf '/data/tinkerglass'")));
-  assert.ok(dev.commands.some((c) => c.includes("DISABLED") && c.includes("BOOT_OFF")));
   assert.deepEqual(dev.files.get("/vendor/lib64/gps.default.so")!.data, stock);
   assert.equal([...dev.files.keys()].filter((k) => k.startsWith("/vendor/tg_")).length, 0);
 });

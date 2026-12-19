@@ -192,8 +192,11 @@ export async function flatTgdStatus(dev: Device, fw: FirmwareInfo): Promise<TgdS
   if (!info) return null;
   const session = await flatSessionStatus(dev);
   let gpsPatched = false;
-  try { gpsPatched = md5Hex(await dev.pull(cfg.gps_lib)) === cfg.gps_md5_patched.toLowerCase(); }
-  catch { gpsPatched = false; }
+  const wantMd5 = cfg.gps_md5_patched.toLowerCase();
+  const md5out = await dev.sh(`md5sum ${shq(cfg.gps_lib)} 2>/dev/null`).catch(() => null);
+  const md5m = md5out && md5out.code === 0 ? /^([0-9a-f]{32})\s/.exec(md5out.out.trim()) : null;
+  if (md5m) gpsPatched = md5m[1] === wantMd5;
+  else try { gpsPatched = md5Hex(await dev.pull(cfg.gps_lib)) === wantMd5; } catch { gpsPatched = false; }
   const disabled = (await dev.sh(`test -e ${shq(`${FLAT_STATE_DIR}/DISABLED`)}`).catch(() => ({ out: "", code: 1 }))).code === 0;
   const bootOff = (await dev.sh(`test -e ${shq(BOOT_OFF_FILE)}`).catch(() => ({ out: "", code: 1 }))).code === 0;
   const mounts = await dev.sh("mount").catch(() => ({ out: "", code: 1 }));

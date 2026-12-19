@@ -7,7 +7,10 @@
 S=/data/local/tmp/tg
 LOG=$S/boot.log
 log() { echo "[boot $(date +%T)] $1" >> $LOG 2>/dev/null; }
+LOG_MAX=65536       # /data is flash: the boot log must not grow without bound
+size() { n=$(wc -c 2>/dev/null < $1); echo ${n:-0}; }
 mkdir -p $S 2>/dev/null
+[ ! -f $LOG ] || [ $(size $LOG) -le $LOG_MAX ] || { tail -n 200 $LOG > $LOG.tmp && mv -f $LOG.tmp $LOG; }
 log "start ctx=$(cat /proc/self/attr/current 2>/dev/null)"
 [ "$(cat /sys/devices/platform/soc/soc:bootmode/bootmode 2>/dev/null)" = "1" ] && { log "charger mode, skip"; exit 0; }
 [ -f $S/DISABLED ] && { log "DISABLED, stay stock"; exit 0; }

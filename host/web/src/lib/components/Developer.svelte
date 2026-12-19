@@ -72,8 +72,15 @@
     <h3><Icon name="terminal" size={18} /> Developer</h3>
     <span class="small muted mono">tgd {app.status?.tgd} · {app.dev?.label}{app.status?.ram ? " · temporary install" : ""}</span>
   </div>
-  <p class="small muted">Installs go to <code>/vendor/tinkerglass</code> (a try: a RAM overlay over it), settings and data to
-    <code>/data/tinkerglass</code>. Sessions run in the stock UI's SELinux domain, permissive (connecting switches goggles that booted stock).</p>
+  <p class="small muted">
+    {#if app.fw?.installLayout === "vendor_flat"}
+      Installs go flat into <code>/vendor/tg_*</code> and <code>/data/tinkerglass/current</code>; settings and data stay under
+      <code>/data/tinkerglass</code>. The goggles stay enforcing; sessions start from the flat /vendor launcher.
+    {:else}
+      Installs go to <code>/vendor/tinkerglass</code> (a try: a RAM overlay over it), settings and data to
+      <code>/data/tinkerglass</code>. Sessions run in the stock UI's SELinux domain, permissive (connecting switches goggles that booted stock).
+    {/if}
+  </p>
 
   <label class="check small">
     <input type="checkbox" id="dev-scan" checked={scan} onchange={(e) => setScan(e.currentTarget.checked)} />

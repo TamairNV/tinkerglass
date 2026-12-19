@@ -1,6 +1,7 @@
 // Client for the on-device tgd binary (all commands print one JSON object).
-import { TGD, device } from "./contract.ts";
+import { TGD, device, devPath } from "./contract.ts";
 import { shq, type Device } from "./device.ts";
+import { flatTgdStatus } from "./flatsession.ts";
 
 export interface TgdStatus {
   ok: true;
@@ -62,6 +63,8 @@ export async function tgdOk(dev: Device, args: string, bin = TGD): Promise<Recor
 
 /** null when tinkerglass is not installed (no tgd on the goggles). */
 export async function status(dev: Device): Promise<TgdStatus | null> {
+  // the flat N3 layout has no versioned tgd path: its status is built from flat.index and health
+  if (dev.firmware?.installLayout === "vendor_flat") return flatTgdStatus(dev, dev.firmware);
   // one round trip: whether tgd is there, and its status
   const r = await dev.sh(`if [ -x ${shq(TGD)} ]; then ${TGD} status 2>&1; else echo ${NO_TGD}; fi`);
   if (r.out.includes(NO_TGD)) return null;
@@ -82,6 +85,10 @@ export function suspect(s: TgdStatus | null): string | null {
 }
 
 export async function log(dev: Device, lines = 300): Promise<string> {
+  if (dev.firmware?.installLayout === "vendor_flat") {
+    const path = devPath("log", device.files.log);
+    return (await dev.sh(`cat ${shq(`${path}.1`)} ${shq(path)} 2>/dev/null | tr -d '\\000' | tail -n ${lines}`)).out;
+  }
   const r = await tgd(dev, `log -n ${lines}`);
   return r.ok ? String(r.log ?? "") : "";
 }

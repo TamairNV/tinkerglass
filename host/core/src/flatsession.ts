@@ -1,13 +1,14 @@
 // Session control for the enforcing flat /vendor backend (Goggles N3): the boot launcher
 // /vendor/tg_boot.sh starts the modded UI; the host triggers it through dji_services, reads the
 // pid from /data/local/tmp/tg/ui.pid and stops it with /data/local/tmp/tg/stop.
-import type { FirmwareInfo } from "./contract.ts";
+import { device, type FirmwareInfo } from "./contract.ts";
 import { md5Hex } from "./gpshook.ts";
 import type { TgdStatus } from "./tgd.ts";
 import { shq, type Device } from "./device.ts";
 import { vendorIsRo, type ServiceRunner } from "./vendorpush.ts";
 
 export const FLAT_STATE_DIR = "/data/local/tmp/tg";
+const BOOT_OFF_FILE = `${FLAT_STATE_DIR}/BOOT_OFF`;
 
 export interface FlatSessionStatus {
   running: boolean;
@@ -102,9 +103,12 @@ export async function startFlatSession(
   const pollMs = opts.pollMs ?? 250;
   let st = await flatSessionStatus(dev);
   if (st.running && st.healthy) return st;
-  if (!st.running) await launcherEnded(dev, pollMs, log);
+  if (st.running) {
+    log("stopping the unhealthy modded UI before starting it…");
+    await stopFlatSession(dev, { log });
+  } else await launcherEnded(dev, pollMs, log);
   log("starting the mods through /vendor/tg_boot.sh…");
-  const cmd = `/system/bin/sh ${cfg.boot_script} </dev/null >/dev/null 2>&1 &`;
+  const cmd = `/system/bin/sh ${cfg.boot_script} start </dev/null >/dev/null 2>&1 &`;
   await runService(cmd);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() <= deadline) {
@@ -142,6 +146,12 @@ export async function stopFlatSession(dev: Device, opts: FlatSessionOpts = {}): 
 export async function setFlatBootDisabled(dev: Device, disabled: boolean): Promise<void> {
   if (disabled) await dev.sh(`mkdir -p ${shq(FLAT_STATE_DIR)} && touch ${shq(`${FLAT_STATE_DIR}/DISABLED`)}`);
   else await dev.sh(`rm -f ${shq(`${FLAT_STATE_DIR}/DISABLED`)}`);
+}
+
+/** Start at power-on off, manual starts still allowed (the launcher's BOOT_OFF marker). */
+export async function setFlatBootOff(dev: Device, off: boolean): Promise<void> {
+  if (off) await dev.sh(`mkdir -p ${shq(FLAT_STATE_DIR)} && touch ${shq(BOOT_OFF_FILE)}`);
+  else await dev.sh(`rm -f ${shq(BOOT_OFF_FILE)}`);
 }
 
 export interface FlatIndexInfo {
@@ -182,10 +192,15 @@ export async function flatTgdStatus(dev: Device, fw: FirmwareInfo): Promise<TgdS
   if (!info) return null;
   const session = await flatSessionStatus(dev);
   let gpsPatched = false;
-  try { gpsPatched = md5Hex(await dev.pull(cfg.gps_lib)) === cfg.gps_md5_patched.toLowerCase(); }
-  catch { gpsPatched = false; }
-  const disabled = (await dev.sh(`test -e ${shq(`${FLAT_STATE_DIR}/DISABLED`)}`)).code === 0;
-  const mounts = await dev.sh("mount");
+  const wantMd5 = cfg.gps_md5_patched.toLowerCase();
+  const md5out = await dev.sh(`md5sum ${shq(cfg.gps_lib)} 2>/dev/null`).catch(() => null);
+  const md5m = md5out && md5out.code === 0 ? /^([0-9a-f]{32})\s/.exec(md5out.out.trim()) : null;
+  if (md5m) gpsPatched = md5m[1] === wantMd5;
+  else try { gpsPatched = md5Hex(await dev.pull(cfg.gps_lib)) === wantMd5; } catch { gpsPatched = false; }
+  const disabled = (await dev.sh(`test -e ${shq(`${FLAT_STATE_DIR}/DISABLED`)}`).catch(() => ({ out: "", code: 1 }))).code === 0;
+  const bootOff = (await dev.sh(`test -e ${shq(BOOT_OFF_FILE)}`).catch(() => ({ out: "", code: 1 }))).code === 0;
+  const mounts = await dev.sh("mount").catch(() => ({ out: "", code: 1 }));
+  const stock = await dev.sh("getprop init.svc.dji_glasses").catch(() => ({ out: "", code: 1 }));
   const crash = await dev.sh(`cat ${shq("/data/tinkerglass/run/crash")} 2>/dev/null`).catch(() => ({ out: "", code: 1 }));
   const lastCrash = crash.code === 0 && crash.out.trim() ? crash.out.trim().split("\n")[0] : null;
   return {
@@ -198,10 +213,10 @@ export async function flatTgdStatus(dev: Device, fw: FirmwareInfo): Promise<TgdS
     other_versions: [],
     boot_start_installed: gpsPatched,
     boot_trigger: gpsPatched,
-    armed: gpsPatched && !disabled,
+    armed: gpsPatched && !disabled && !bootOff,
     disabled,
     attempts: 0,
-    attempts_max: 0,
+    attempts_max: device.limits.boot_attempts_max,
     build: { current: info.version, installed: null },
     last_boot: null,
     last_crash: lastCrash,
@@ -210,7 +225,7 @@ export async function flatTgdStatus(dev: Device, fw: FirmwareInfo): Promise<TgdS
       info: session.running ? `pid=${session.pid} loaded=${session.loaded}/${session.expected} frames=${session.frames} healthy=${session.healthy ? 1 : 0}` : null,
       health: session.healthy ? "ok" : null,
     },
-    stock_ui: (await dev.sh("getprop init.svc.dji_glasses")).out.trim(),
+    stock_ui: stock.out.trim(),
     vendor_ro: mounts.code === 0 && / \/vendor /.test(mounts.out) ? vendorIsRo(mounts.out) : null,
     ram: false,
     tree: null,

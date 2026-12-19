@@ -704,6 +704,11 @@
     background: var(--surface);
     color: var(--ink);
   }
+  @media (pointer: coarse), (max-width: 600px) {
+    .catalog-controls input {
+      font-size: 16px;
+    }
+  }
   .list-head {
     display: flex;
     flex-wrap: wrap;

@@ -11,7 +11,7 @@ import { flatIndexFiles, makeFlatPlan, type FlatPlan } from "./flat.ts";
 import { md5Hex, patchGpsHook } from "./gpshook.ts";
 import { makePlan, type Plan, type Selection } from "./plan.ts";
 import { pushVendorFiles, removeVendorFiles, validVendorMode, type ServiceRunner } from "./vendorpush.ts";
-import { flatSessionStatus, stopFlatSession } from "./flatsession.ts";
+import { FLAT_STATE_DIR, flatSessionStatus, stopFlatSession } from "./flatsession.ts";
 
 type Log = (s: string) => void;
 
@@ -211,38 +211,52 @@ export async function uninstallFlat(
     log("stopping the running modded UI before uninstalling…");
     await stopFlatSession(dev, { log });
   }
-  const vendorDests: string[] = [];
+  const vendorDests = new Set<string>();
   try {
     const raw = await dev.pull(`${cfg.data_current}/flat.index`);
     for (const line of new TextDecoder().decode(raw).split("\n")) {
       const m = /^file vendor (\/vendor\/\S+) / .exec(line);
-      if (m) vendorDests.push(m[1]);
+      if (m) vendorDests.add(m[1]);
     }
   } catch { /* no manifest on device: nothing to remove */ }
+  vendorDests.add(cfg.boot_so);   // ours; also covers an uninstall cut off after flat.index was removed
+  for (const p of await strayVendorFiles(dev, cfg, new Set()).catch(() => [])) vendorDests.add(p);
+  // without flat.index the launcher stays stock if this shell is cut off mid-removal
+  await shOk(dev, `rm -f ${shq(indexPath(cfg))} && sync`);
   let gpsRestored = false;
   if (opts.keepGps !== true) {
-    let backup: Uint8Array | null = null;
-    try { backup = await dev.pull(`${cfg.backup_dir}/gps.default.so`); } catch { backup = null; }
-    if (backup) {
-      const bmd5 = md5Hex(backup);
-      if (bmd5 !== cfg.gps_md5_stock.toLowerCase())
-        throw new Error(`gps.default.so backup md5 ${bmd5} is not the stock file; not restoring it`);
-      let cur: Uint8Array | null = null;
-      try { cur = await dev.pull(cfg.gps_lib); } catch { cur = null; }
-      const curMd5 = cur ? md5Hex(cur) : "";
-      if (curMd5 === cfg.gps_md5_stock.toLowerCase()) {
-        log("gps.default.so is already stock");
-      } else if (curMd5 === cfg.gps_md5_patched.toLowerCase()) {
-        log("restoring the original gps.default.so from backup");
-        await pushVendorFiles(dev, fw, [{ dest: cfg.gps_lib, data: backup, mode: "0644" }], runService, log, { existing: true });
-        gpsRestored = true;
-      } else {
-        throw new Error(`gps.default.so on the device is neither stock nor the patched file (md5 ${curMd5}); not touching it`);
+    const stock = cfg.gps_md5_stock.toLowerCase(), patched = cfg.gps_md5_patched.toLowerCase();
+    let cur: Uint8Array | null = null;
+    try { cur = await dev.pull(cfg.gps_lib); } catch { cur = null; }
+    if (!cur) throw new Error("gps.default.so could not be read; not removing the boot hook files it may need");
+    const curMd5 = md5Hex(cur);
+    if (curMd5 === stock) {
+      log("gps.default.so is already stock");
+    } else if (curMd5 === patched) {
+      // the backup is preferred; without one, undo our DT_NEEDED patch in place
+      let backup: Uint8Array | null = null;
+      try { backup = await dev.pull(`${cfg.backup_dir}/gps.default.so`); } catch { backup = null; }
+      let original: Uint8Array;
+      if (backup && md5Hex(backup) === stock) original = backup;
+      else {
+        original = patchGpsHook(cur, cfg, "remove");
+        if (md5Hex(original) !== stock)
+          throw new Error("could not restore the stock gps.default.so from the patched file; not removing vendor files");
       }
+      log("restoring the original gps.default.so");
+      await pushVendorFiles(dev, fw, [{ dest: cfg.gps_lib, data: original, mode: "0644" }], runService, log, { existing: true });
+      gpsRestored = true;
+    } else {
+      throw new Error(`gps.default.so on the device is neither stock nor the patched file (md5 ${curMd5}); not touching it`);
     }
   }
-  await removeVendorFiles(dev, fw, vendorDests, runService, log);
-  // the UI's own files: this shell may not remove its sockets, the UI's domain may
+  const removed = [...vendorDests];
+  await removeVendorFiles(dev, fw, removed, runService, log);
+  // program files under data_current are not user data (settings/data live elsewhere): remove them
+  await shOk(dev, `rm -rf ${shq(cfg.data_current)}`);
+  // the UI's own files: this shell may not remove its sockets or state files, the UI's domain may
   await runService(`rm -rf ${shq(device.paths.run)}`);
-  return { removed: vendorDests, gpsRestored };
+  // no marker or lock left behind may disable the next boot or install
+  await runService(`rm -rf ${shq(FLAT_STATE_DIR)}`);
+  return { removed, gpsRestored };
 }

@@ -907,10 +907,10 @@ class App {
   stop = () => this.guard("Stopping", () => this.withAdb(async (dev) => {
     if (this.fw?.installLayout === "vendor_flat") {
       await stopFlatSession(dev, { log: this.log });
-      return;
+    } else {
+      const r = await tgd(dev, "stop");
+      if (!r.ok) throw new Error(r.error);
     }
-    const r = await tgd(dev, "stop");
-    if (!r.ok) throw new Error(r.error);
     this.status = await new AdbGoggles(dev).status();
   }));
 
@@ -1025,6 +1025,7 @@ class App {
   };
 
   private bootStartNow = (on: boolean) => this.guard(on ? "Turning on start at power-on" : "Turning off start at power-on", async () => {
+    if (on && !this.status?.installed) throw new Error("tinkerglass is not installed");
     // an install from before boot.rc was always installed: reinstall once, then arm
     if (on && !this.status?.boot_start_installed) {
       if (this.status?.mods?.some((mod) => mod.kind !== "core")) {
@@ -1036,10 +1037,6 @@ class App {
     }
     await this.withAdb(async (dev) => {
       await setBootStart(dev, on);
-      if (this.fw?.installLayout === "vendor_flat") {
-        if (this.status) this.status = { ...this.status, armed: on };
-        return;
-      }
       this.status = await new AdbGoggles(dev).status();
     });
   });
@@ -1047,13 +1044,15 @@ class App {
   /** The running session does it, asked over the link. The page loses USB and picks the
    *  goggles up again once they are back. */
   reboot = () => this.guard("Rebooting", async () => {
-    await this.link!.power(false);
+    if (!this.link) throw new Error("rebooting needs the tinkerglass USB control link");
+    await this.link.power(false);
     this.log("the goggles are rebooting");
   });
 
   /** They stay off until the power button. */
   powerOff = () => this.guard("Switching off", async () => {
-    await this.link!.power(true);
+    if (!this.link) throw new Error("switching off needs the tinkerglass USB control link");
+    await this.link.power(true);
     this.log("the goggles are switching off");
   });
 
@@ -1075,7 +1074,6 @@ class App {
     try {
       await setSafeMode(dev, on);
       if (!on) await this.watched("restart", "Starting the mods", () => startSession(dev, { ...this.session(), runService: flat.runService }));
-      else if (this.fw?.installLayout === "vendor_flat") { if (this.status) this.status = { ...this.status, disabled: true }; }
       else this.status = await new AdbGoggles(dev).status();
     } finally { await flat.close(); }
   }));

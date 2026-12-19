@@ -5,7 +5,9 @@ import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } f
 import { device, firmwareInfo, type FirmwareInfo } from "../src/contract.ts";
 import type { Device, ShellResult } from "../src/device.ts";
 import { installFlat, readFlatSnapshot, uninstallFlat } from "../src/flatinstall.ts";
-import { install, uninstall } from "../src/install.ts";
+import { getConfig, install, uninstall } from "../src/install.ts";
+import { readInstalledMods } from "../src/mod/installed.ts";
+import { log as tgdLog } from "../src/tgd.ts";
 import { md5Hex, swapGpsHook, type GpsPatchConfig } from "../src/gpshook.ts";
 import { validateManifest, type Manifest } from "../src/mod/manifest.ts";
 
@@ -78,6 +80,14 @@ function fakeDevice(stockGps: Uint8Array) {
       }
       const gone = /^test ! -e '([^']+)'$/.exec(cmd);
       if (gone) return { out: "", code: files.has(gone[1]) ? 1 : 0 };
+      const exists = /^test -e '([^']+)'$/.exec(cmd);
+      if (exists) return { out: "", code: files.has(exists[1]) ? 0 : 1 };
+      const head = /^head -c (\d+) '([^']+)'$/.exec(cmd);
+      if (head) {
+        const e = files.get(head[2]);
+        if (!e) return { out: "", code: 1 };
+        return { out: new TextDecoder().decode(e.data.subarray(0, Number(head[1]))), code: 0 };
+      }
       if (cmd.startsWith("stat -c '%a %n' ")) {
         const out = [...files.entries()].map(([p, e]) => `${e.mode.padStart(4, "0")} ${p}`).join("\n") + "\n";
         return { out, code: 0 };
@@ -179,6 +189,8 @@ test("uninstallFlat removes the flat vendor files and restores stock gps.default
   assert.deepEqual([...dev.files.keys()].filter((k) => k.startsWith("/vendor/")), ["/vendor/lib64/gps.default.so"]);
   assert.deepEqual(dev.files.get("/vendor/lib64/gps.default.so")!.data, stock);
   assert.ok(dev.commands.includes("mount -o remount,ro /vendor"));
+  assert.equal(dev.files.has("/data/tinkerglass/current/flat.index"), false, "index removed first");
+  assert.ok(dev.commands.some((c) => c.includes("rm -rf '/data/tinkerglass/current'")));
 });
 
 test("installFlat leaves unchanged /vendor files alone on a reinstall", async () => {
@@ -241,6 +253,88 @@ test("a new version that fails to start is rolled back to the previous one", asy
   assert.ok(dev.files.has("/vendor/tg_loader.so"));
 });
 
+test("uninstallFlat restores a patched gps.default.so even when the backup is gone", async () => {
+  const bundle = await fixture();
+  const stock = syntheticElf();
+  const patched = swapGpsHook(stock, { gps_soname: "gps.default.so", gps_needed: "/vendor/b.so" });
+  const fw = n3WithSyntheticGps(stock, patched);
+  const { dev, svc } = fakeDevice(stock);
+  await installFlat(dev, bundle, { mods: ["analog"], bootStart: false }, fw, svc, { bootHook: true });
+  dev.files.delete("/data/tinkerglass/orig/gps.default.so");
+  const res = await uninstallFlat(dev, fw, svc);
+  assert.equal(res.gpsRestored, true);
+  assert.deepEqual(dev.files.get("/vendor/lib64/gps.default.so")!.data, stock);
+  assert.equal([...dev.files.keys()].filter((k) => k.startsWith("/vendor/tg_") || k === "/vendor/b.so").length, 0);
+});
+
+test("flat config and logs run tgd from the /data copy with TG_CURRENT_DIR", async () => {
+  const fw = firmwareInfo("01.00.0900", "zv300");
+  const stock = syntheticElf();
+  const { dev } = fakeDevice(stock);
+  dev.firmware = fw;
+  const seen: string[] = [];
+  const orig = dev.sh.bind(dev);
+  dev.sh = async (cmd: string) => {
+    seen.push(cmd);
+    if (cmd.includes("config get")) return { out: JSON.stringify({ ok: true, config: { enabled: "1" } }) + "\n", code: 0 };
+    if (cmd.includes("tinkerglass.log")) return { out: "line one\nline two\n", code: 0 };
+    return orig(cmd);
+  };
+  assert.deepEqual(await getConfig(dev, "analog"), { enabled: "1" });
+  assert.ok(seen[0].includes("/vendor/tg_tgd"), seen[0]);
+  assert.ok(seen[0].includes("TG_CURRENT_DIR='/data/tinkerglass/current'"), seen[0]);
+  assert.ok(seen[0].includes("config get 'analog'"), seen[0]);
+  assert.equal(await tgdLog(dev, 10), "line one\nline two\n");
+  assert.ok(seen[1].includes("/data/tinkerglass/log/tinkerglass.log"), seen[1]);
+});
+
+test("readInstalledMods reads a flat install snapshot", async () => {
+  const bundle = await fixture();
+  const stock = syntheticElf();
+  const patched = swapGpsHook(stock, { gps_soname: "gps.default.so", gps_needed: "/vendor/b.so" });
+  const fw = n3WithSyntheticGps(stock, patched);
+  const { dev, svc } = fakeDevice(stock);
+  await installFlat(dev, bundle, { mods: ["analog"], bootStart: false }, fw, svc, { bootHook: true });
+  dev.firmware = fw;
+  const snap = await readInstalledMods(dev);
+  assert.ok(snap);
+  assert.equal(snap!.dir, fw.flat!.data_current);
+  assert.equal(snap!.version, "0.1.0");
+  assert.deepEqual(snap!.mods.map((m) => m.id), ["analog"]);
+  assert.equal(snap!.mods[0].release, null);
+  assert.equal(snap!.flat?.["mods/analog/release.json"], undefined);
+});
+
+test("install with bootStart clears a previous BOOT_OFF marker on flat", async () => {
+  const bundle = await fixture();
+  const stock = syntheticElf();
+  const patched = swapGpsHook(stock, { gps_soname: "gps.default.so", gps_needed: "/vendor/b.so" });
+  const fw = n3WithSyntheticGps(stock, patched);
+  const { dev, svc } = fakeDevice(stock);
+  dev.firmware = fw; dev.permissive = false;
+  dev.files.set("/data/local/tmp/tg/BOOT_OFF", { data: new Uint8Array(), mode: "0644" });
+  const res = await install(dev, bundle, { mods: ["analog"], bootStart: true }, {
+    firmware: fw, target: "vendor", log: () => {}, runService: svc, flatStart: async () => {},
+  });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(dev.files.has("/data/local/tmp/tg/BOOT_OFF"), false);
+  assert.equal(dev.files.has("/data/local/tmp/tg/DISABLED"), false);
+});
+
+test("uninstallFlat still removes the boot library when flat.index is gone", async () => {
+  const bundle = await fixture();
+  const stock = syntheticElf();
+  const patched = swapGpsHook(stock, { gps_soname: "gps.default.so", gps_needed: "/vendor/b.so" });
+  const fw = n3WithSyntheticGps(stock, patched);
+  const { dev, svc } = fakeDevice(stock);
+  await installFlat(dev, bundle, { mods: ["analog"], bootStart: false }, fw, svc, { bootHook: true });
+  dev.files.delete("/data/tinkerglass/current/flat.index");
+  const res = await uninstallFlat(dev, fw, svc);
+  assert.ok(res.removed.includes("/vendor/b.so"));
+  assert.equal(dev.files.has("/vendor/b.so"), false);
+  assert.deepEqual(dev.files.get("/vendor/lib64/gps.default.so")!.data, stock);
+});
+
 test("install()/uninstall() route vendor_flat firmware through the flat pipeline", async () => {
   const bundle = await fixture();
   const stock = syntheticElf();
@@ -271,7 +365,7 @@ test("install()/uninstall() route vendor_flat firmware through the flat pipeline
 
   const un = await uninstall(dev, true, () => {}, svc);
   assert.deepEqual(un, { left: null });
-  assert.ok(dev.commands.some((c) => c.includes("rm -rf '/data/tinkerglass/current'")));
+  assert.ok(dev.commands.some((c) => c.includes("rm -rf '/data/tinkerglass'")));
   assert.deepEqual(dev.files.get("/vendor/lib64/gps.default.so")!.data, stock);
   assert.equal([...dev.files.keys()].filter((k) => k.startsWith("/vendor/tg_")).length, 0);
 });

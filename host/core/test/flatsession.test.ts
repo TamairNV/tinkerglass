@@ -210,15 +210,33 @@ test("flat boot/session control functions use the flat backend", async () => {
   const r = await startSession(dev, { log: () => {}, runService, healthTimeoutMs: 200 });
   assert.equal(r.ok, true);
   assert.deepEqual(await setBootStart(dev, false), { ok: true, boot: "off" });
-  assert.equal(dev.files.has("/data/local/tmp/tg/DISABLED"), true);
-  assert.deepEqual(await setBootStart(dev, true), { ok: true, boot: "armed" });
+  assert.equal(dev.files.has("/data/local/tmp/tg/BOOT_OFF"), true, "autostart off, manual start still allowed");
   assert.equal(dev.files.has("/data/local/tmp/tg/DISABLED"), false);
+  assert.deepEqual(await setBootStart(dev, true), { ok: true, boot: "armed" });
+  assert.equal(dev.files.has("/data/local/tmp/tg/BOOT_OFF"), false);
   assert.deepEqual(await setBootMode(dev, "off"), { ok: true, boot: "off" });
+  assert.equal(dev.files.has("/data/local/tmp/tg/BOOT_OFF"), true);
   assert.deepEqual(await setBootMode(dev, "on"), { ok: true, boot: "armed" });
+  assert.equal(dev.files.has("/data/local/tmp/tg/BOOT_OFF"), false);
+  await setBootMode(dev, "off");
   const safe = await setSafeMode(dev, true);
   assert.equal(safe.ok, true);
   assert.equal(dev.files.has("/data/local/tmp/tg/DISABLED"), true);
   await assert.rejects(() => setBootMode(dev, "on"), /x/).catch(() => undefined);
+});
+
+test("reloadSession on flat firmware stops the running launcher session and starts a new one", async () => {
+  const fw = firmwareInfo("01.00.0900", "zv300");
+  const { dev, runService } = fakeDevice();
+  dev.firmware = fw;
+  dev.permissive = false;
+  const svc = () => dev.commands.filter((c) => c.startsWith("SVC ")).length;
+  await startFlatSession(dev, fw, runService, { pollMs: 1, timeoutMs: 200 });
+  const n = svc();
+  const r = await reloadSession(dev, { log: () => {}, runService, healthTimeoutMs: 500 });
+  assert.equal(r.ok, true);
+  assert.ok(dev.commands.some((c) => c.startsWith("touch '/data/local/tmp/tg/stop'")), "the running UI was stopped first");
+  assert.equal(svc(), n + 1, "a fresh session was launched");
 });
 
 test("enterUsbMode/maybeEnterUsbMode keep ADB on flat firmware and reloadSession restarts the flat UI", async () => {

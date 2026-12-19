@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
 import { device, firmwareInfo } from "../src/contract.ts";
 import type { Device } from "../src/device.ts";
-import { makeFlatPlan } from "../src/flat.ts";
+import { flatIndexFiles, makeFlatPlan } from "../src/flat.ts";
 import { validateManifest, type Manifest } from "../src/mod/manifest.ts";
 import { makePlan } from "../src/plan.ts";
 import { installsEnforcing, requireInstallable } from "../src/selinux.ts";
@@ -107,4 +107,21 @@ test("flat plan maps the boot starter and launcher to /vendor", async () => {
 
 test("bundle ingress rejects a mode outside the file allowlist", async () => {
   await assert.rejects(fixture([{ path: "extra", data: "x", label: "file", mode: "0777" as FileEntry["mode"] }]), /invalid file mode/);
+});
+
+test("flatIndexFiles maps data, preloads, boot assets and executables back to bundle paths", async () => {
+  const bundle = await fixture();
+  const fw = firmwareInfo("01.00.0900", "zv300");
+  const plan = await makePlan(bundle, { mods: ["analog"], bootStart: false }, "01.00.0900", "zv300");
+  const flat = await makeFlatPlan(plan, fw);
+  const idx = flatIndexFiles(flat.index, fw.flat!);
+  assert.equal(idx.find("mods/analog/analog.so")?.dest, "/vendor/tg_analog.so");
+  assert.equal(idx.find("mods/analog/bin/analog_view"), undefined);
+  assert.equal(idx.find("mods/analog/assets/icon.rgba")?.dest, "/data/tinkerglass/current/mods/analog/assets/icon.rgba");
+  assert.equal(idx.find("lib/b.so")?.dest, "/vendor/b.so");
+  assert.equal(idx.find("boot.sh")?.dest, "/vendor/tg_boot.sh");
+  assert.equal(idx.find("bin/tgd")?.dest, "/vendor/tg_tgd");
+  assert.equal(idx.find("missing/file"), undefined);
+  assert.throws(() => flatIndexFiles(flat.index.replace(/ 0644 [0-9a-f]{64} /, " 0777 x "), fw.flat!), /invalid installed index file/);
+  assert.throws(() => flatIndexFiles(flat.index.replace(/file data (\S+) /, "file data /etc/passwd "), fw.flat!), /invalid installed index file/);
 });

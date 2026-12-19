@@ -5,12 +5,13 @@ import { device, devPath, type FirmwareInfo } from "./contract.ts";
 import { retrying, shq, shOk, sleep, type Device } from "./device.ts";
 import { tgd, tgdOk, isHealthy, journal, log as tgdLog, start, status, suspect, switchUsb, type TgdStatus } from "./tgd.ts";
 import { detectLegacy, removeLegacy } from "./legacy.ts";
+import { flatBinName } from "./flat.ts";
 import { dirName } from "./mod/manifest.ts";
 import { fitsRamInstall, makePlan, type Plan, type Selection } from "./plan.ts";
 import { requireInstallable, requirePermissive } from "./selinux.ts";
 import { installFlat, readFlatSnapshot, rollbackFlat, sweepFlat, uninstallFlat } from "./flatinstall.ts";
 import type { ServiceRunner } from "./vendorpush.ts";
-import { setFlatBootDisabled, startFlatSession, stopFlatSession } from "./flatsession.ts";
+import { FLAT_STATE_DIR, flatTgdStatus, setFlatBootDisabled, setFlatBootOff, startFlatSession, stopFlatSession } from "./flatsession.ts";
 import { kv, sessionView, waitHealthy, type SessionProgress } from "./session.ts";
 
 export type Step = "check" | "prepare" | "upload" | "commit" | "start" | "health" | "finish";
@@ -108,6 +109,16 @@ async function installVendorFlat(dev: Device, bundle: Bundle, sel: Selection, op
     opts.step?.("commit");
     opts.step?.("start");
     await start();
+    if (sel.bootStart) {
+      // an explicit boot-start install (or keeping an armed one) clears an off/kill-switch marker;
+      // a failure here must not roll back the running install
+      try {
+        await setFlatBootDisabled(dev, false);
+        await setFlatBootOff(dev, false);
+      } catch (e) {
+        log(`warning: the boot start markers stayed as they were: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
     opts.step?.("finish");
     // the new version runs: nothing from here on undoes the install
     await sweepFlat(dev, fw, run, log).catch((e: unknown) => log(`warning: files of an earlier version stay in /vendor: ${e instanceof Error ? e.message : String(e)}`));
@@ -409,7 +420,7 @@ export async function uninstall(dev: Device, purge: boolean, log: (s: string) =>
     if (!runService) throw new Error("flat /vendor uninstall needs the dji_services command runner");
     log(purge ? "removing the flat /vendor files, the boot hook and data…" : "removing the flat /vendor files and the boot hook (data is kept)…");
     const r = await uninstallFlat(dev, dev.firmware, runService, { log });
-    if (purge && dev.firmware.flat) await dev.sh(`rm -rf ${shq(dev.firmware.flat.data_current)}`);
+    if (purge) for (const dir of [device.paths.data_root, FLAT_STATE_DIR]) await shOk(dev, `rm -rf ${shq(dir)}`);
     log(`removed ${r.removed.length} flat file(s)${r.gpsRestored ? ", gps.default.so restored" : ""}; the stock UI is running`);
     return { left: null };
   }
@@ -469,16 +480,29 @@ export interface ConfigResult {
   reload: boolean;
 }
 
+/** tgd's path: on the flat N3 layout its binary is /vendor/tg_tgd; the ADB shell may read but not
+ *  execute /vendor files under enforcing, so run a copy under data_current with TG_CURRENT_DIR. */
+function tgdBin(dev: Device): string {
+  const fw = dev.firmware;
+  if (fw?.installLayout !== "vendor_flat" || !fw.flat) return "";
+  const tgd = flatBinName(device.files.tgd, fw.flat);
+  if (!tgd) throw new Error("the flat plan has no tgd path");
+  const copy = `${fw.flat.data_current}/tgd`;
+  return `( cmp -s ${shq(tgd)} ${shq(copy)} || ( umask 022; cp ${shq(tgd)} ${shq(copy)}.$$ && chmod 755 ${shq(copy)}.$$ && mv -f ${shq(copy)}.$$ ${shq(copy)} ) ) && TG_CURRENT_DIR=${shq(fw.flat.data_current)} ${shq(copy)}`;
+}
+
 /** A mod's settings over ADB (`tgd config get`; the control link has GetConfig). */
 export async function getConfig(dev: Device, mod: string): Promise<Record<string, string>> {
-  return (await tgdOk(dev, `config get ${shq(mod)}`)).config as Record<string, string>;
+  const bin = tgdBin(dev);
+  return (await tgdOk(dev, `config get ${shq(mod)}`, bin || undefined)).config as Record<string, string>;
 }
 
 /** Change some settings of a mod over ADB, through the goggles' one writer (`tgd config set`:
  *  checked against the installed schema, merged with the others, written atomically). */
 export async function setConfig(dev: Device, mod: string, values: Record<string, string>): Promise<ConfigResult> {
   const args = Object.entries(values).map(([k, v]) => shq(`${k}=${v}`)).join(" ");
-  const r = await tgdOk(dev, `config set ${shq(mod)} ${args}`);
+  const bin = tgdBin(dev);
+  const r = await tgdOk(dev, `config set ${shq(mod)} ${args}`, bin || undefined);
   return { config: r.config as Record<string, string>, reload: !!r.reload };
 }
 
@@ -495,7 +519,8 @@ export async function writeData(dev: Device, mod: string, file: string, data: Ui
 export async function setBootStart(dev: Device, on: boolean) {
   if (dev.firmware?.installLayout === "vendor_flat") {
     requireInstallable(dev);
-    await setFlatBootDisabled(dev, !on);
+    await setFlatBootDisabled(dev, false);
+    await setFlatBootOff(dev, !on);
     return { ok: true, boot: on ? "armed" : "off" };
   }
   requirePermissive(dev);
@@ -509,7 +534,9 @@ export async function setSafeMode(dev: Device, on: boolean) {
     requireInstallable(dev);
     if (on) await stopFlatSession(dev, { log: () => {} });
     await setFlatBootDisabled(dev, on);
-    return { ok: true, boot: on ? "off" : "armed" };
+    if (on) return { ok: true, boot: "off" };
+    const st = dev.firmware ? await flatTgdStatus(dev, dev.firmware).catch(() => null) : null;
+    return { ok: true, boot: st?.armed ? "armed" : "off" };
   }
   if (!on) requirePermissive(dev);
   if (on) await tgd(dev, "stop");
@@ -529,7 +556,8 @@ export async function setBootMode(dev: Device, mode: BootMode) {
   if (mode === "never") return setSafeMode(dev, true);
   if (dev.firmware?.installLayout === "vendor_flat") {
     requireInstallable(dev);
-    await setFlatBootDisabled(dev, mode !== "on");
+    await setFlatBootDisabled(dev, false);
+    await setFlatBootOff(dev, mode !== "on");
     return { ok: true, boot: mode === "on" ? "armed" : "off" };
   }
   requirePermissive(dev);
@@ -573,7 +601,14 @@ export async function startSession(dev: Device, o: SessionOpts): Promise<Session
  * does: no stock UI in between, so no settle wait for it), anything else starts a session.
  * Waits for health like a start. */
 export async function reloadSession(dev: Device, o: SessionOpts): Promise<SessionResult> {
-  if (dev.firmware?.installLayout === "vendor_flat") return startSession(dev, o);
+  if (dev.firmware?.installLayout === "vendor_flat") {
+    // flat layout: no tgd reload request; stop the launcher session and start a fresh one
+    requireInstallable(dev);
+    if (!o.runService) throw new Error("reloading a flat /vendor session needs the dji_services command runner");
+    await stopFlatSession(dev, { log: o.log }).catch(() => false);
+    const st = await startFlatSession(dev, dev.firmware, o.runService, { log: o.log, timeoutMs: o.healthTimeoutMs ?? 20000 });
+    return { ok: st.running, status: null };
+  }
   const s = await status(dev);
   const ui = sessionView(s).ui;
   if (!s?.session.running || !ui) return startSession(dev, o);

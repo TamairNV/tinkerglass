@@ -32,7 +32,10 @@ export async function collectReport(dev: Device, o: { client: string; firmware: 
       if (r.code === 0 && r.out) logs[p.split("/").slice(-2).join("/")] = r.out;
     }
   }
-  for (const f of ["last_crash", "last_boot"]) {
+  if (dev.firmware?.installLayout === "vendor_flat") {
+    const r = await dev.sh(`cat ${shq(devPath("run", "crash"))} 2>/dev/null`);
+    if (r.code === 0 && r.out) logs["run/crash"] = r.out;
+  } else for (const f of ["last_crash", "last_boot"]) {
     const r = await dev.sh(`cat ${shq(devPath("state", f))} 2>/dev/null`);
     if (r.code === 0 && r.out) logs[`state/${f}`] = r.out;
   }

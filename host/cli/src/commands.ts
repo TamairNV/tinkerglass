@@ -292,7 +292,12 @@ async function sinceMs(dev: Device, v: string | undefined, now: number): Promise
     const log = (await tgdLog(dev, 2000)).split("\n");
     const pid = log.findLast((l) => / tgd\[\d+\] (start|boot): /.test(l))?.match(/ tgd\[(\d+)\]/)?.[1];
     const first = pid ? log.find((l) => l.includes(` tgd[${pid}] `)) : undefined;
-    const t = first ? Date.parse(first.slice(0, 24)) : NaN;
+    let t = first ? Date.parse(first.slice(0, 24)) : NaN;
+    if (Number.isNaN(t)) {
+      // flat N3 layout: the loader reports each modded UI's start; no tgd session line
+      const loader = log.findLast((l) => / loader\[\d+\] SDK /.test(l));
+      if (loader) t = Date.parse(loader.slice(0, 24));
+    }
     if (Number.isNaN(t)) throw new Error("--since=session: no session start in the log");
     return t;
   }
@@ -402,9 +407,29 @@ async function openFlatRunner(fw: FirmwareInfo, log: (s: string) => void, ser?: 
   const { makeBlackboxServiceRunner } = await import("../../core/src/n3service.ts");
   const usb = new usbMod.WebUSB({ allowAllDevices: true });
   const devs = (await usb.getDevices()).filter((x) => x.vendorId === device.usb.vid);
+  // A `usb:<bus>-<port>` path (what --serial accepts when two goggles report the same
+  // placeholder serial) names no USB serialNumber: resolve the port's product string from
+  // sysfs and pick by that instead. Only Linux has sysfs; elsewhere the path is refused.
+  if (ser?.startsWith("usb:")) {
+    const port = ser.slice("usb:".length);
+    let product = "";
+    try { product = (await import("node:fs")).readFileSync(`/sys/bus/usb/devices/${port}/product`, "utf8").trim(); } catch { product = ""; }
+    if (!product) throw new Error(`cannot resolve ${ser} to a USB device (no /sys/bus/usb/devices/${port}/product); use a serial or a single connected goggles`);
+    const byPort = devs.filter((x) => x.productName === product);
+    if (byPort.length !== 1) throw new Error(`${ser} (${product}) does not name exactly one connected DJI device (${byPort.length})`);
+    log(`dji_services channel: ${product} (${ser})`);
+    const h = await openBlackboxLink(usb, { pick: async () => byPort[0], log });
+    return { runService: makeBlackboxServiceRunner(fw.n3Adb, h.link), close: h.close };
+  }
   const matches = ser ? devs.filter((x) => x.serialNumber === ser) : devs;
-  const pool = matches.length ? matches : devs;
-  const d = pool.find((x) => /goggle/i.test(x.productName ?? "")) ?? pool[0];
+  if (matches.length !== devs.length || devs.length > 1) {
+    // Several goggles can be attached (and even share one placeholder serial): never
+    // silently pick the first, the service commands must reach the requested unit.
+    const names = devs.map((x) => `${x.productName} (serial ${x.serialNumber})`).join("; ");
+    if (matches.length !== 1)
+      throw new Error(`several DJI goggles are attached (${names}); --serial must name exactly one (a usb:<bus>-<port> path does)`);
+  }
+  const d = matches.find((x) => /goggle/i.test(x.productName ?? "")) ?? matches[0];
   if (!d) throw new Error("flat /vendor install needs the goggles' USB device for the dji_services service channel");
   const h = await openBlackboxLink(usb, { pick: async () => d, log });
   return { runService: makeBlackboxServiceRunner(fw.n3Adb, h.link), close: h.close };
@@ -538,6 +563,8 @@ register(`${DEV}push`, {
       throw new Error("--undo cannot be combined with --preview or --confirm");
     if (!a.flags.has("undo")) return installCmd(a, out, "ram");
     const dev = await connectDevice(serial(a));
+    if (deviceFirmware(dev).installLayout === "vendor_flat")
+      throw new Error("temporary RAM installs are not available on the N3 flat backend");
     requirePermissive(dev);   // unmounts the temporary install
     const r = await tgdOk(dev, "leave-ram");
     out(r.ram ? "temporary install ended: the stock UI is back; the version on /vendor (if any) is current again (./tg start runs it)"
@@ -584,7 +611,9 @@ register("reboot", {
   summary: "reboot the goggles (the running session does it: init refuses that to the ADB shell)",
   usage: "tg reboot",
   run: async (a, out) => {
-    const r = await tgd(await connectDevice(serial(a)), "power reboot");
+    const dev = await connectDevice(serial(a));
+    if (deviceFirmware(dev).installLayout === "vendor_flat") throw new Error("tg reboot is not wired on the N3 flat backend; power-cycle the goggles");
+    const r = await tgd(dev, "power reboot");
     out(r.ok ? "the goggles are rebooting" : `failed: ${r.error}`, r);
     return r.ok ? 0 : 1;
   },
@@ -594,7 +623,9 @@ register("shutdown", {
   summary: "switch the goggles off (the running session does it, as for a reboot; the power button turns them on)",
   usage: "tg shutdown",
   run: async (a, out) => {
-    const r = await tgd(await connectDevice(serial(a)), "power off");
+    const dev = await connectDevice(serial(a));
+    if (deviceFirmware(dev).installLayout === "vendor_flat") throw new Error("tg shutdown is not wired on the N3 flat backend; switch the goggles off with the power button");
+    const r = await tgd(dev, "power off");
     out(r.ok ? "the goggles are switching off" : `failed: ${r.error}`, r);
     return r.ok ? 0 : 1;
   },
@@ -619,6 +650,10 @@ register(`${DEV}usb`, {
     const arg = a.pos[0];
     if (arg && !["on", "off", "switch"].includes(arg)) throw new Error("usage: tg dev usb [on|off|switch]");
     const dev = await connectDevice(serial(a));
+    if (deviceFirmware(dev).installLayout === "vendor_flat") {
+      out("USB mode is not available on the flat /vendor backend (the N3 stays on ADB)");
+      return 0;
+    }
     if (arg === "switch") {
       // the mode now, without a boot start (until the goggles restart): ADB drops for a few seconds
       const d = await enterUsbMode(dev, { log: progress(a, out), reconnect: () => connectDevice(serial(a)) });
@@ -640,6 +675,9 @@ register("boot", {
     if (!BOOT_MODES.includes(mode)) throw new Error(`usage: tg boot ${BOOT_MODES.join("|")}`);
     const dev = await connectDevice(serial(a));
     const s = await status(dev).catch(() => null);
+    if (mode === "on" && !s?.installed) throw new Error("tinkerglass is not installed");
+    if (mode === "on" && deviceFirmware(dev).installLayout === "vendor_flat" && !s?.boot_start_installed)
+      throw new Error("the N3 boot hook is not installed; reinstall tinkerglass first");
     if (mode === "on" && s?.ram) throw new Error("a temporary install is running: ./tg dev push --undo (or restart the goggles) first, then ./tg boot on");
     const r = await setBootMode(dev, mode);
     if (mode === "on") await usbIfWanted(dev, a, out);
@@ -659,7 +697,11 @@ register("start", {
     const flat = await openFlatRunner(fw, progress(a, out), serial(a));
     const o = { log: progress(a, out), runService: flat.runService };
     let r;
-    try { r = a.flags.has("full") ? await startSession(dev, o) : await reloadSession(dev, o); }
+    try {
+      // flat layout has no tgd restart: --full is the stop-and-start reload path
+      r = a.flags.has("full") && fw.installLayout !== "vendor_flat"
+        ? await startSession(dev, o) : await reloadSession(dev, o);
+    }
     finally { await flat.close(); }
     out(r.ok ? "running and healthy"
       : r.status?.session.running ? "not healthy after 90 s; see ./tg logs" : `stopped: ${r.status?.last_crash ?? "see ./tg logs"}`,
@@ -938,9 +980,18 @@ register("adb", {
     const usb = new usbMod.WebUSB({ allowAllDevices: true });
     const devs = await usb.getDevices();
     const dji = devs.filter((x) => x.vendorId === device.usb.vid);
-    const matches = ser ? dji.filter((x) => x.serialNumber === ser) : dji;
+    let matches = ser ? dji.filter((x) => x.serialNumber === ser) : dji;
+    // Two attached goggles can share one placeholder serial: --serial=usb:<bus>-<port>
+    // names none of them; resolve the port's product string from sysfs instead.
+    if (ser?.startsWith("usb:")) {
+      const port = ser.slice("usb:".length);
+      let product = "";
+      try { product = (await import("node:fs")).readFileSync(`/sys/bus/usb/devices/${port}/product`, "utf8").trim(); } catch { product = ""; }
+      if (!product) throw new Error(`cannot resolve ${ser} to a USB device (no /sys/bus/usb/devices/${port}/product)`);
+      matches = dji.filter((x) => x.productName === product);
+    }
     if (ser && !matches.length) throw new Error("no DJI USB device matches the requested serial; no device was switched");
-    if (ser && matches.length > 1) throw new Error("several DJI USB devices match the requested serial; no device was switched");
+    if (matches.length > 1) throw new Error(`several DJI goggles are attached (${matches.map((x) => x.productName).join("; ")}); --serial must name exactly one (a usb:<bus>-<port> path does)`);
     const d = matches.find((x) => /goggle/i.test(x.productName ?? "")) ?? matches[0];
     if (!d) throw new Error(unopenedReason(usbMod));
     const r = await enableAdb(usb, {

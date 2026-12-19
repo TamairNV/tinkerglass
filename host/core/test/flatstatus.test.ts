@@ -1,9 +1,10 @@
 // tgd-shaped status adapter for the flat /vendor backend (Goggles N3).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { firmwareInfo } from "../src/contract.ts";
+import { device, firmwareInfo } from "../src/contract.ts";
 import type { Device, ShellResult } from "../src/device.ts";
 import { flatTgdStatus, parseFlatIndex } from "../src/flatsession.ts";
+import { status as tgdStatus } from "../src/tgd.ts";
 import { AdbGoggles } from "../src/goggles.ts";
 import { md5Hex } from "../src/gpshook.ts";
 
@@ -41,6 +42,8 @@ function fakeDevice(patched = true, running = false, disabled = false) {
       if (cat) { const d = files.get(cat[1]); return { out: d ? new TextDecoder().decode(d) : "", code: d ? 0 : 1 }; }
       if (cmd === "cat '/data/tinkerglass/run/crash' 2>/dev/null") return { out: "", code: 1 };
       if (cmd === "getprop init.svc.dji_glasses") return { out: "running\n", code: 0 };
+      const md5 = /^md5sum '([^']+)' 2>\/dev\/null$/.exec(cmd);
+      if (md5) { const e = files.get(md5[1]); return e ? { out: `${md5Hex(e)}  ${md5[1]}\n`, code: 0 } : { out: "", code: 1 }; }
       if (cmd === "mount") return { out: "/dev/block/by-name/vendor /vendor ext4 ro,seclabel 0 0\n", code: 0 };
       const ex = /^test -e '([^']+)'$/.exec(cmd);
       if (ex) { const p = ex[1] === "/data/local/tmp/tg/DISABLED" ? disabled : files.has(ex[1]); return { out: "", code: p ? 0 : 1 }; }
@@ -69,7 +72,7 @@ test("flatTgdStatus builds tgd-shaped status from flat.index, health and gps che
   const fw = firmwareInfo("01.00.0900", "zv300");
   const patchedMd5 = md5Hex(new TextEncoder().encode("PATCHED-GPS"));
   const f = { ...fw, flat: { ...fw.flat!, gps_md5_patched: patchedMd5 } };
-  const { dev } = fakeDevice(true, true, false);
+  const { dev, files } = fakeDevice(true, true, false);
   dev.firmware = f;
   const s = await flatTgdStatus(dev, f);
   assert.ok(s);
@@ -84,9 +87,12 @@ test("flatTgdStatus builds tgd-shaped status from flat.index, health and gps che
   assert.equal(s!.stock_ui, "running");
   assert.equal(s!.vendor_ro, true);
   assert.deepEqual(s!.mods!.map((m) => [m.id, m.kind]), [["core.menu", "core"], ["analog", "mod"]]);
-  // via AdbGoggles.status
+  // via AdbGoggles.status and the shared tgd status helper
   const s2 = await new AdbGoggles(dev).status();
   assert.equal(s2?.installed, true);
+  assert.equal((await tgdStatus(dev))?.version, "0.5.0-dev-abc");
+  files.set("/data/local/tmp/tg/BOOT_OFF", new Uint8Array());
+  assert.equal((await flatTgdStatus(dev, f))!.armed, false, "autostart off while manual start remains possible");
 });
 
 test("flatTgdStatus reports disabled/uninstalled and ignores non-flat firmware", async () => {

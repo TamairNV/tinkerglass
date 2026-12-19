@@ -211,14 +211,17 @@ export async function uninstallFlat(
     log("stopping the running modded UI before uninstalling…");
     await stopFlatSession(dev, { log });
   }
-  const vendorDests: string[] = [];
+  const vendorDests = new Set<string>();
   try {
     const raw = await dev.pull(`${cfg.data_current}/flat.index`);
     for (const line of new TextDecoder().decode(raw).split("\n")) {
       const m = /^file vendor (\/vendor\/\S+) / .exec(line);
-      if (m) vendorDests.push(m[1]);
+      if (m) vendorDests.add(m[1]);
     }
   } catch { /* no manifest on device: nothing to remove */ }
+  for (const p of await strayVendorFiles(dev, cfg, new Set()).catch(() => [])) vendorDests.add(p);
+  // without flat.index the launcher stays stock if this shell is cut off mid-removal
+  await shOk(dev, `rm -f ${shq(indexPath(cfg))} && sync`);
   let gpsRestored = false;
   if (opts.keepGps !== true) {
     let backup: Uint8Array | null = null;
@@ -241,8 +244,9 @@ export async function uninstallFlat(
       }
     }
   }
-  await removeVendorFiles(dev, fw, vendorDests, runService, log);
+  const removed = [...vendorDests];
+  await removeVendorFiles(dev, fw, removed, runService, log);
   // the UI's own files: this shell may not remove its sockets, the UI's domain may
   await runService(`rm -rf ${shq(device.paths.run)}`);
-  return { removed: vendorDests, gpsRestored };
+  return { removed, gpsRestored };
 }

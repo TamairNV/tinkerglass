@@ -179,6 +179,7 @@ test("uninstallFlat removes the flat vendor files and restores stock gps.default
   assert.deepEqual([...dev.files.keys()].filter((k) => k.startsWith("/vendor/")), ["/vendor/lib64/gps.default.so"]);
   assert.deepEqual(dev.files.get("/vendor/lib64/gps.default.so")!.data, stock);
   assert.ok(dev.commands.includes("mount -o remount,ro /vendor"));
+  assert.equal(dev.files.has("/data/tinkerglass/current/flat.index"), false, "index removed first");
 });
 
 test("installFlat leaves unchanged /vendor files alone on a reinstall", async () => {

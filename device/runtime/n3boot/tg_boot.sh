@@ -5,6 +5,8 @@
 # /vendor preloads. Kill switch: touch /data/local/tmp/tg/DISABLED (b.so then does nothing).
 # If the modded UI dies and nothing replaced it, the stock UI is started again.
 S=/data/local/tmp/tg
+RUN=/data/tinkerglass/run
+STATE=/data/tinkerglass/state
 MODE=${1:-boot}
 LOG=$S/boot.log
 log() { echo "[boot $(date +%T)] $1" >> $LOG 2>/dev/null; }
@@ -107,27 +109,66 @@ export EXTERNAL_STORAGE=/sdcard ASEC_MOUNTPOINT=/mnt/asec DOWNLOAD_CACHE=/data/c
 setprop dji.glasses_service 0
 for i in 1 2 3 4 5 6 7 8 9 10; do pidof dji_glasses >/dev/null || break; pkill -x dji_glasses; sleep 0.5; done
 for i in 1 2 3 4; do pidof dji_glasses >/dev/null || break; pkill -9 -x dji_glasses; sleep 0.5; done
+# tgd is not running on the flat backend: clear stale requests from an earlier UI, and let the
+# in-UI settings console talk to this launcher through run/stop.req and run/power.req.
+rm -f $RUN/stop.req $RUN/power.req $RUN/reload.req $STATE/disabled 2>/dev/null
 LD_PRELOAD="$P" TG_EXPECT=$N TG_CURRENT_DIR=/data/tinkerglass/current \
     /system/bin/dji_glasses -g -f > $S/ui.log 2>&1 < /dev/null &
 UI=$!
 echo "$BOOT_ID" > $S/ui.boot
 echo $UI > $S/ui.pid
 log "modded UI pid=$UI"
+stop_why=""
 while kill -0 $UI 2>/dev/null; do
     if [ -f $S/stop ]; then
         log "stop requested"
-        kill $UI 2>/dev/null
-        sleep 1
-        kill -9 $UI 2>/dev/null
         rm -f $S/stop
+        stop_why=stop
         break
+    fi
+    if [ -f $RUN/stop.req ]; then
+        rm -f $RUN/stop.req
+        if [ -f $STATE/disabled ]; then
+            touch $S/DISABLED
+            rm -f $STATE/disabled
+            log "turned off permanently from settings"
+        else
+            log "stop requested from settings"
+        fi
+        stop_why=stop
+        break
+    fi
+    if [ -f $RUN/power.req ]; then
+        p=$(cat $RUN/power.req 2>/dev/null)
+        rm -f $RUN/power.req
+        case "$p" in
+            reboot|off)
+                log "power requested: $p"
+                stop_why=$p
+                break
+                ;;
+            *) log "ignoring invalid power request: $p" ;;
+        esac
     fi
     sleep 1
 done
+if [ -n "$stop_why" ]; then
+    kill $UI 2>/dev/null
+    sleep 1
+    kill -9 $UI 2>/dev/null
+fi
 wait $UI 2>/dev/null
 log "modded UI exited rc=$?"
 rm -f $S/ui.pid
 reap_console_apps
+if [ "$stop_why" = reboot ] || [ "$stop_why" = off ]; then
+    log "power: $stop_why"
+    /vendor/tg_tgd power-now "$stop_why"
+    prc=$?
+    log "power-now rc=$prc"
+    [ $prc -eq 0 ] && { sleep 5; exit 0; }
+    log "power action failed, restoring stock"
+fi
 sleep 3
 if ! pidof dji_glasses >/dev/null; then
     log "no UI running, restoring stock"

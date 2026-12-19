@@ -54,6 +54,27 @@ sleep 3
 
 P=""
 N=0
+# The UI's console apps are double-forked and survive its death; an orphaned one keeps its popup
+# surface and the next session inherits it frozen. Kill everything running from the flat /vendor/tg_*
+# files (tg-usbd and tgd outlive sessions), SIGTERM with a short bound, then SIGKILL for survivors.
+reap_console_apps() {
+    pids=""
+    # one ls for all of them: a readlink for each process took about 5 s on the goggles
+    for p in $(ls -l /proc/[0-9]*/exe 2>/dev/null | sed -n 's|^.* /proc/\([0-9]*\)/exe -> /vendor/\(tg_[^ ]*\).*$|\1:\2|p'); do
+        case "${p#*:}" in tg_tg_usbd|tg_tgd) continue ;; esac
+        kill ${p%%:*} 2>/dev/null
+        pids="$pids ${p%%:*}"
+        log "reaped ${p#*:} (${p%%:*})"
+    done
+    [ -z "$pids" ] && return 0
+    sleep 1
+    for pid in $pids; do
+        kill -0 $pid 2>/dev/null || continue
+        kill -9 $pid 2>/dev/null
+        log "pid $pid ignored SIGTERM; killed it"
+    done
+    return 0
+}
 while read -r tag dest src; do
     case "$tag" in
         preload)
@@ -92,6 +113,7 @@ done
 wait $UI 2>/dev/null
 log "modded UI exited rc=$?"
 rm -f $S/ui.pid
+reap_console_apps
 sleep 3
 if ! pidof dji_glasses >/dev/null; then
     log "no UI running, restoring stock"

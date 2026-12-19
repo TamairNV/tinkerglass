@@ -42,6 +42,8 @@ function fakeDevice(patched = true, running = false, disabled = false) {
       if (cat) { const d = files.get(cat[1]); return { out: d ? new TextDecoder().decode(d) : "", code: d ? 0 : 1 }; }
       if (cmd === "cat '/data/tinkerglass/run/crash' 2>/dev/null") return { out: "", code: 1 };
       if (cmd === "getprop init.svc.dji_glasses") return { out: "running\n", code: 0 };
+      const md5 = /^md5sum '([^']+)' 2>\/dev\/null$/.exec(cmd);
+      if (md5) { const e = files.get(md5[1]); return e ? { out: `${md5Hex(e)}  ${md5[1]}\n`, code: 0 } : { out: "", code: 1 }; }
       if (cmd === "mount") return { out: "/dev/block/by-name/vendor /vendor ext4 ro,seclabel 0 0\n", code: 0 };
       const ex = /^test -e '([^']+)'$/.exec(cmd);
       if (ex) { const p = ex[1] === "/data/local/tmp/tg/DISABLED" ? disabled : files.has(ex[1]); return { out: "", code: p ? 0 : 1 }; }

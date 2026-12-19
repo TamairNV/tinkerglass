@@ -669,6 +669,9 @@ register("boot", {
     if (!BOOT_MODES.includes(mode)) throw new Error(`usage: tg boot ${BOOT_MODES.join("|")}`);
     const dev = await connectDevice(serial(a));
     const s = await status(dev).catch(() => null);
+    if (mode === "on" && !s?.installed) throw new Error("tinkerglass is not installed");
+    if (mode === "on" && deviceFirmware(dev).installLayout === "vendor_flat" && !s?.boot_start_installed)
+      throw new Error("the N3 boot hook is not installed; reinstall tinkerglass first");
     if (mode === "on" && s?.ram) throw new Error("a temporary install is running: ./tg dev push --undo (or restart the goggles) first, then ./tg boot on");
     const r = await setBootMode(dev, mode);
     if (mode === "on") await usbIfWanted(dev, a, out);

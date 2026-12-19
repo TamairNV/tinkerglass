@@ -134,5 +134,7 @@ export async function uninstallFlat(
     }
   }
   await removeVendorFiles(dev, fw, vendorDests, runService, log);
+  // the UI's own files: this shell may not remove its sockets, the UI's domain may
+  await runService(`rm -rf ${shq(device.paths.run)}`);
   return { removed: vendorDests, gpsRestored };
 }

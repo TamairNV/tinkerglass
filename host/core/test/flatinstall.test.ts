@@ -83,6 +83,8 @@ function fakeDevice(stockGps: Uint8Array) {
   const svc = async (cmd: string) => {
     const rmr = /^rm -f '([^']+)' && sync$/.exec(cmd);
     if (rmr) { files.delete(rmr[1]); return; }
+    const rmrf = /^rm -rf '([^']+)'$/.exec(cmd);
+    if (rmrf) { for (const k of [...files.keys()]) if (k === rmrf[1] || k.startsWith(rmrf[1] + "/")) files.delete(k); return; }
     const m = /^cp '([^']+)' '([^']+)' && sync && mv '([^']+)' '([^']+)' && chmod (\d+) '([^']+)' && sync && rm -f '([^']+)'$/.exec(cmd);
     if (!m) throw new Error(`unexpected service command: ${cmd}`);
     const [, stage, tmp, , dest, mode, , rm] = m;

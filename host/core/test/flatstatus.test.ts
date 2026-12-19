@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { device, firmwareInfo } from "../src/contract.ts";
 import type { Device, ShellResult } from "../src/device.ts";
 import { flatTgdStatus, parseFlatIndex } from "../src/flatsession.ts";
+import { status as tgdStatus } from "../src/tgd.ts";
 import { AdbGoggles } from "../src/goggles.ts";
 import { md5Hex } from "../src/gpshook.ts";
 
@@ -84,9 +85,10 @@ test("flatTgdStatus builds tgd-shaped status from flat.index, health and gps che
   assert.equal(s!.stock_ui, "running");
   assert.equal(s!.vendor_ro, true);
   assert.deepEqual(s!.mods!.map((m) => [m.id, m.kind]), [["core.menu", "core"], ["analog", "mod"]]);
-  // via AdbGoggles.status
+  // via AdbGoggles.status and the shared tgd status helper
   const s2 = await new AdbGoggles(dev).status();
   assert.equal(s2?.installed, true);
+  assert.equal((await tgdStatus(dev))?.version, "0.5.0-dev-abc");
   files.set("/data/local/tmp/tg/BOOT_OFF", new Uint8Array());
   assert.equal((await flatTgdStatus(dev, f))!.armed, false, "autostart off while manual start remains possible");
 });

@@ -16,10 +16,12 @@ export const SOURCE_URL: string | undefined = import.meta.env.VITE_TG_REPO || un
 /** the pull request a preview was built from */
 export const PREVIEW_URL: string | undefined = PREVIEW_PR && SOURCE_URL ? `${SOURCE_URL}/pull/${PREVIEW_PR}` : undefined;
 
-/** the mod bundle, relative to the base path (copied into static/ by `tg web` and CI) */
-export const BUNDLE_PATH = "bundle/tinkerglass.zip";
 /** sha256 of the bundle this build was made with; null when it was built without one */
 export const BUNDLE_SHA256: string | null = import.meta.env.VITE_TG_BUNDLE_SHA256 || null;
+/** the mod bundle, relative to the base path (copied into static/ by `tg web` and CI); the hash
+ *  in the query makes CDNs (Cloudflare) fetch the new bundle right after an update instead of
+ *  serving the old cached zip, which then fails the sha256 check above. */
+export const BUNDLE_PATH = `bundle/tinkerglass.zip${BUNDLE_SHA256 ? `?v=${BUNDLE_SHA256.slice(0, 16)}` : ""}`;
 
 /** Tamair's unofficial N3 beta deployment (VITE_TG_UNOFFICIAL_BETA=1): never an official tinkerglass build. */
 export const UNOFFICIAL_BETA = import.meta.env.VITE_TG_UNOFFICIAL_BETA === "1";

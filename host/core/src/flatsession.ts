@@ -194,8 +194,8 @@ export async function flatTgdStatus(dev: Device, fw: FirmwareInfo): Promise<TgdS
   let gpsPatched = false;
   try { gpsPatched = md5Hex(await dev.pull(cfg.gps_lib)) === cfg.gps_md5_patched.toLowerCase(); }
   catch { gpsPatched = false; }
-  const disabled = (await dev.sh(`test -e ${shq(`${FLAT_STATE_DIR}/DISABLED`)}`)).code === 0;
-  const bootOff = (await dev.sh(`test -e ${shq(BOOT_OFF_FILE)}`)).code === 0;
+  const disabled = (await dev.sh(`test -e ${shq(`${FLAT_STATE_DIR}/DISABLED`)}`).catch(() => ({ out: "", code: 1 }))).code === 0;
+  const bootOff = (await dev.sh(`test -e ${shq(BOOT_OFF_FILE)}`).catch(() => ({ out: "", code: 1 }))).code === 0;
   const mounts = await dev.sh("mount").catch(() => ({ out: "", code: 1 }));
   const stock = await dev.sh("getprop init.svc.dji_glasses").catch(() => ({ out: "", code: 1 }));
   const crash = await dev.sh(`cat ${shq("/data/tinkerglass/run/crash")} 2>/dev/null`).catch(() => ({ out: "", code: 1 }));

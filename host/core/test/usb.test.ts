@@ -58,11 +58,11 @@ test("an older tinkerglass layout: interface 4 keeps DUML but its endpoints move
 
 const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 
-function fakeUsbSession(handshakeXml: string) {
+function fakeUsbSession(handshakeXml: string, n3Answer = 0x00) {
   const sent: Uint8Array[] = [];
   const listeners = new Set<(e: USBConnectionEvent) => void>();
-  let readDone = false;
-  const reply = frame([0xbc, 0x2a, 0x14, 0x27, 0xc0, 0x00, 0x4f, ...new TextEncoder().encode(handshakeXml)]);
+  const replies = [frame([0xbc, 0x2a, 0x14, 0x27, 0xc0, 0x00, 0x4f, ...new TextEncoder().encode(handshakeXml)])];
+  let closed = 0;
   const dev = {
     productName: "DJI Goggles",
     configuration: fakeDevice([
@@ -71,13 +71,13 @@ function fakeUsbSession(handshakeXml: string) {
       bulkIf(3, 3, 4), bulkIf(4, 4, 5),
     ]).configuration,
     async open() {},
-    async close() {},
+    async close() { closed++; },
     async selectConfiguration() {},
     async claimInterface() {},
     async releaseInterface() {},
     async transferIn() {
-      if (readDone) throw new Error("eof");
-      readDone = true;
+      if (!replies.length) throw new Error("eof");
+      const reply = replies.shift()!;
       return { status: "ok", data: new DataView(reply.buffer, reply.byteOffset, reply.byteLength) };
     },
     async transferOut(_ep: number, data: BufferSource) {
@@ -86,9 +86,11 @@ function fakeUsbSession(handshakeXml: string) {
         : new Uint8Array(data);
       const copy = new Uint8Array(view);
       sent.push(copy);
-      // Trigger USB disconnect when an ADB-enable command (WMS 0x07 or N3 blackbox 0x19) is sent.
-      if (copy[9] === 0x07 || copy[9] === 0x19) {
+      if (copy[9] === 0x07) {
         for (const fn of listeners) fn({ device: dev } as unknown as USBConnectionEvent);
+      }
+      if (copy[9] === 0x19 && n3Answer >= 0) {
+        replies.push(frame([copy[5], copy[4], copy[6], copy[7], 0xc0, copy[9], copy[10], n3Answer]));
       }
       return { status: "ok", bytesWritten: copy.length };
     },
@@ -97,7 +99,7 @@ function fakeUsbSession(handshakeXml: string) {
     addEventListener(type: string, fn: (e: USBConnectionEvent) => void) { if (type === "disconnect") listeners.add(fn); },
     removeEventListener(type: string, fn: (e: USBConnectionEvent) => void) { if (type === "disconnect") listeners.delete(fn); },
   } as unknown as USB;
-  return { usb, dev, sent };
+  return { usb, dev, sent, closed: () => closed };
 }
 
 test("enableAdb dispatches N3 blackbox 19/31 frame when handshake reports zv300", async () => {
@@ -113,7 +115,9 @@ test("enableAdb dispatches N3 blackbox 19/31 frame when handshake reports zv300"
   assert.equal(r.cmdId, firmware.platforms.zv300.n3_adb.cmd_id);
   const enablePkts = sent.filter((p) => p[9] !== 0x00);
   assert.equal(enablePkts.length, 1);
-  assert.equal(hex(enablePkts[0]), hex(blackboxCommandFrame()));
+  const seq = enablePkts[0][6] | (enablePkts[0][7] << 8);
+  const n3 = firmware.platforms.zv300.n3_adb;
+  assert.equal(hex(enablePkts[0]), hex(blackboxCommandFrame(n3.adb_command, seq, n3)));
 });
 
 test("enableAdb keeps the G3 WMS 07/64 path unchanged for non-N3 handshakes", async () => {
@@ -144,5 +148,7 @@ test("enableAdb honors the injectable isN3 override", async () => {
   assert.equal(r.cmdId, firmware.platforms.zv300.n3_adb.cmd_id);
   const enablePkts = sent.filter((p) => p[9] !== 0x00);
   assert.equal(enablePkts.length, 1);
-  assert.equal(hex(enablePkts[0]), hex(blackboxCommandFrame()));
+  const seq = enablePkts[0][6] | (enablePkts[0][7] << 8);
+  const n3 = firmware.platforms.zv300.n3_adb;
+  assert.equal(hex(enablePkts[0]), hex(blackboxCommandFrame(n3.adb_command, seq, n3)));
 });

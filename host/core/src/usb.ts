@@ -4,8 +4,8 @@
 // package's WebUSB implementation in Node. Sends the firmware's known cmd_id
 // only; the 0x60–0x6F scan of unknown commands needs allowScan (Developer mode).
 import { detectPlatform, device as contract, firmwareInfo, n3AdbConfig, targetPlatform, type FirmwareInfo } from "./contract.ts";
-import { DUML_PORTS, blackboxCommandFrame, enablePlan, parseHandshake, type DumlPort } from "./duml.ts";
-import { makeUsbBlackboxLink, type BlackboxLink } from "./n3service.ts";
+import { DUML_PORTS, enablePlan, parseHandshake, type DumlPort } from "./duml.ts";
+import { blackboxStatusExchange, makeUsbBlackboxLink, type BlackboxLink } from "./n3service.ts";
 import { sleep } from "./device.ts";
 
 export interface EnableResult {
@@ -171,8 +171,22 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
   let cmdId: number | null;
   if (useN3) {
     const n3 = (fw.n3Adb ?? n3AdbConfig("zv300"))!;
+    // One shot at the allowed command, no resend: each execution re-runs the USB
+    // switch, and two overlapping runs can leave the gadget half-reconfigured. A
+    // reply (00/e8) confirms it ran; no reply at all is fine too — the callers
+    // (CLI and web) wait for the goggles to come back in ADB mode anyway.
     log(`enabling ADB (N3 blackbox 0x${n3.cmd_set.toString(16)}/0x${n3.cmd_id.toString(16)})…`);
-    cmdId = await sendUntilGone(usb, d, live, [blackboxCommandFrame(n3.adb_command, n3.seq, n3)], 5000);
+    const link = makeUsbBlackboxLink(d as unknown as Parameters<typeof makeUsbBlackboxLink>[0], live.epOut, live.epIn);
+    let st: number | null;
+    try {
+      st = await blackboxStatusExchange(n3, link, n3.adb_command, { timeoutMs: 12000, retries: 0 });
+    } catch (e) {
+      throw new Error(`could not send the N3 ADB command over USB: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (st === 0xd7) throw new Error("the dji_blackbox exporter was busy; wait a few seconds and try again");
+    if (st === null) log("no reply from the command; the goggles may still be switching USB — the next step waits for them in ADB mode");
+    else log(`boot-adb.sh ran (status 0x${st.toString(16)}); the goggles switch USB within a few seconds`);
+    cmdId = n3.cmd_id;
   } else {
     if (fw.adbCmdId === null) {
       try { await d.close(); } catch { /* ignore */ }

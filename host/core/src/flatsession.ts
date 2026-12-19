@@ -103,7 +103,10 @@ export async function startFlatSession(
   const pollMs = opts.pollMs ?? 250;
   let st = await flatSessionStatus(dev);
   if (st.running && st.healthy) return st;
-  if (!st.running) await launcherEnded(dev, pollMs, log);
+  if (st.running) {
+    log("stopping the unhealthy modded UI before starting it…");
+    await stopFlatSession(dev, { log });
+  } else await launcherEnded(dev, pollMs, log);
   log("starting the mods through /vendor/tg_boot.sh…");
   const cmd = `/system/bin/sh ${cfg.boot_script} start </dev/null >/dev/null 2>&1 &`;
   await runService(cmd);

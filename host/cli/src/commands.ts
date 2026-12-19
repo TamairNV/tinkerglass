@@ -563,6 +563,8 @@ register(`${DEV}push`, {
       throw new Error("--undo cannot be combined with --preview or --confirm");
     if (!a.flags.has("undo")) return installCmd(a, out, "ram");
     const dev = await connectDevice(serial(a));
+    if (deviceFirmware(dev).installLayout === "vendor_flat")
+      throw new Error("temporary RAM installs are not available on the N3 flat backend");
     requirePermissive(dev);   // unmounts the temporary install
     const r = await tgdOk(dev, "leave-ram");
     out(r.ram ? "temporary install ended: the stock UI is back; the version on /vendor (if any) is current again (./tg start runs it)"

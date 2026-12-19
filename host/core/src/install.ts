@@ -5,6 +5,7 @@ import { device, devPath, type FirmwareInfo } from "./contract.ts";
 import { retrying, shq, shOk, sleep, type Device } from "./device.ts";
 import { tgd, tgdOk, isHealthy, journal, log as tgdLog, start, status, suspect, switchUsb, type TgdStatus } from "./tgd.ts";
 import { detectLegacy, removeLegacy } from "./legacy.ts";
+import { flatBinName } from "./flat.ts";
 import { dirName } from "./mod/manifest.ts";
 import { fitsRamInstall, makePlan, type Plan, type Selection } from "./plan.ts";
 import { requireInstallable, requirePermissive } from "./selinux.ts";
@@ -469,16 +470,29 @@ export interface ConfigResult {
   reload: boolean;
 }
 
+/** tgd's path: on the flat N3 layout its binary is /vendor/tg_tgd; the ADB shell may read but not
+ *  execute /vendor files under enforcing, so run a copy under data_current with TG_CURRENT_DIR. */
+function tgdBin(dev: Device): string {
+  const fw = dev.firmware;
+  if (fw?.installLayout !== "vendor_flat" || !fw.flat) return "";
+  const tgd = flatBinName(device.files.tgd, fw.flat);
+  if (!tgd) throw new Error("the flat plan has no tgd path");
+  const copy = `${fw.flat.data_current}/tgd`;
+  return `( cmp -s ${shq(tgd)} ${shq(copy)} || ( umask 022; cp ${shq(tgd)} ${shq(copy)}.$$ && chmod 755 ${shq(copy)}.$$ && mv -f ${shq(copy)}.$$ ${shq(copy)} ) ) && TG_CURRENT_DIR=${shq(fw.flat.data_current)} ${shq(copy)}`;
+}
+
 /** A mod's settings over ADB (`tgd config get`; the control link has GetConfig). */
 export async function getConfig(dev: Device, mod: string): Promise<Record<string, string>> {
-  return (await tgdOk(dev, `config get ${shq(mod)}`)).config as Record<string, string>;
+  const bin = tgdBin(dev);
+  return (await tgdOk(dev, `config get ${shq(mod)}`, bin || undefined)).config as Record<string, string>;
 }
 
 /** Change some settings of a mod over ADB, through the goggles' one writer (`tgd config set`:
  *  checked against the installed schema, merged with the others, written atomically). */
 export async function setConfig(dev: Device, mod: string, values: Record<string, string>): Promise<ConfigResult> {
   const args = Object.entries(values).map(([k, v]) => shq(`${k}=${v}`)).join(" ");
-  const r = await tgdOk(dev, `config set ${shq(mod)} ${args}`);
+  const bin = tgdBin(dev);
+  const r = await tgdOk(dev, `config set ${shq(mod)} ${args}`, bin || undefined);
   return { config: r.config as Record<string, string>, reload: !!r.reload };
 }
 

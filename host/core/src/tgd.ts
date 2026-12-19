@@ -1,5 +1,5 @@
 // Client for the on-device tgd binary (all commands print one JSON object).
-import { TGD, device } from "./contract.ts";
+import { TGD, device, devPath } from "./contract.ts";
 import { shq, type Device } from "./device.ts";
 
 export interface TgdStatus {
@@ -82,6 +82,10 @@ export function suspect(s: TgdStatus | null): string | null {
 }
 
 export async function log(dev: Device, lines = 300): Promise<string> {
+  if (dev.firmware?.installLayout === "vendor_flat") {
+    const path = devPath("log", device.files.log);
+    return (await dev.sh(`cat ${shq(`${path}.1`)} ${shq(path)} 2>/dev/null | tr -d '\\000' | tail -n ${lines}`)).out;
+  }
   const r = await tgd(dev, `log -n ${lines}`);
   return r.ok ? String(r.log ?? "") : "";
 }

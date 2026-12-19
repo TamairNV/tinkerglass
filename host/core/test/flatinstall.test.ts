@@ -5,7 +5,8 @@ import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } f
 import { device, firmwareInfo, type FirmwareInfo } from "../src/contract.ts";
 import type { Device, ShellResult } from "../src/device.ts";
 import { installFlat, readFlatSnapshot, uninstallFlat } from "../src/flatinstall.ts";
-import { install, uninstall } from "../src/install.ts";
+import { getConfig, install, uninstall } from "../src/install.ts";
+import { log as tgdLog } from "../src/tgd.ts";
 import { md5Hex, swapGpsHook, type GpsPatchConfig } from "../src/gpshook.ts";
 import { validateManifest, type Manifest } from "../src/mod/manifest.ts";
 
@@ -254,6 +255,27 @@ test("uninstallFlat restores a patched gps.default.so even when the backup is go
   assert.equal(res.gpsRestored, true);
   assert.deepEqual(dev.files.get("/vendor/lib64/gps.default.so")!.data, stock);
   assert.equal([...dev.files.keys()].filter((k) => k.startsWith("/vendor/tg_") || k === "/vendor/b.so").length, 0);
+});
+
+test("flat config and logs run tgd from the /data copy with TG_CURRENT_DIR", async () => {
+  const fw = firmwareInfo("01.00.0900", "zv300");
+  const stock = syntheticElf();
+  const { dev } = fakeDevice(stock);
+  dev.firmware = fw;
+  const seen: string[] = [];
+  const orig = dev.sh.bind(dev);
+  dev.sh = async (cmd: string) => {
+    seen.push(cmd);
+    if (cmd.includes("config get")) return { out: JSON.stringify({ ok: true, config: { enabled: "1" } }) + "\n", code: 0 };
+    if (cmd.includes("tinkerglass.log")) return { out: "line one\nline two\n", code: 0 };
+    return orig(cmd);
+  };
+  assert.deepEqual(await getConfig(dev, "analog"), { enabled: "1" });
+  assert.ok(seen[0].includes("/vendor/tg_tgd"), seen[0]);
+  assert.ok(seen[0].includes("TG_CURRENT_DIR='/data/tinkerglass/current'"), seen[0]);
+  assert.ok(seen[0].includes("config get 'analog'"), seen[0]);
+  assert.equal(await tgdLog(dev, 10), "line one\nline two\n");
+  assert.ok(seen[1].includes("/data/tinkerglass/log/tinkerglass.log"), seen[1]);
 });
 
 test("install()/uninstall() route vendor_flat firmware through the flat pipeline", async () => {

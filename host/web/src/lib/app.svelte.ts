@@ -592,8 +592,15 @@ class App {
     }
   }
 
-  /** The Reconnect button after a lost connection. */
-  reconnect = () => this.guard("Reconnecting", () => this.restore());
+  /** The Reconnect button after a lost connection. Goggles that were switched off and on come back
+   *  without ADB; only a click may switch it on again, so then this is a new Connect. */
+  reconnect = () => this.guard("Reconnecting", async () => {
+    while (this.restoring) await sleep(100);
+    await this.restore();
+    if (!this.lost) return;
+    await this.disconnect();
+    await this.connect();
+  });
 
   /** Bytes an install of `mods` uploads (for the time estimate before the upload starts). */
   private uploadBytes(bundle: Bundle, mods: string[]): number {

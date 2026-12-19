@@ -1036,10 +1036,6 @@ class App {
     }
     await this.withAdb(async (dev) => {
       await setBootStart(dev, on);
-      if (this.fw?.installLayout === "vendor_flat") {
-        if (this.status) this.status = { ...this.status, armed: on };
-        return;
-      }
       this.status = await new AdbGoggles(dev).status();
     });
   });

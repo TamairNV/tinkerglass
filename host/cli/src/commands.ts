@@ -292,7 +292,12 @@ async function sinceMs(dev: Device, v: string | undefined, now: number): Promise
     const log = (await tgdLog(dev, 2000)).split("\n");
     const pid = log.findLast((l) => / tgd\[\d+\] (start|boot): /.test(l))?.match(/ tgd\[(\d+)\]/)?.[1];
     const first = pid ? log.find((l) => l.includes(` tgd[${pid}] `)) : undefined;
-    const t = first ? Date.parse(first.slice(0, 24)) : NaN;
+    let t = first ? Date.parse(first.slice(0, 24)) : NaN;
+    if (Number.isNaN(t)) {
+      // flat N3 layout: the loader reports each modded UI's start; no tgd session line
+      const loader = log.findLast((l) => / loader\[\d+\] SDK /.test(l));
+      if (loader) t = Date.parse(loader.slice(0, 24));
+    }
     if (Number.isNaN(t)) throw new Error("--since=session: no session start in the log");
     return t;
   }

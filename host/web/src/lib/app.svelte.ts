@@ -907,10 +907,10 @@ class App {
   stop = () => this.guard("Stopping", () => this.withAdb(async (dev) => {
     if (this.fw?.installLayout === "vendor_flat") {
       await stopFlatSession(dev, { log: this.log });
-      return;
+    } else {
+      const r = await tgd(dev, "stop");
+      if (!r.ok) throw new Error(r.error);
     }
-    const r = await tgd(dev, "stop");
-    if (!r.ok) throw new Error(r.error);
     this.status = await new AdbGoggles(dev).status();
   }));
 

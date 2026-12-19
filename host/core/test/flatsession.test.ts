@@ -20,11 +20,13 @@ function fakeDevice() {
       if (cat) return { out: files.get(cat[1]) ?? "", code: files.has(cat[1]) ? 0 : 1 };
       const alive = /^test -d \/proc\/(\d+)$/.exec(cmd);
       if (alive) return { out: "", code: procPids.has(Number(alive[1])) ? 0 : 1 };
+      const exists = /^test -e '([^']+)'$/.exec(cmd);
+      if (exists) return { out: "", code: files.has(exists[1]) ? 0 : 1 };
       const touch = /^mkdir -p '([^']+)' && touch '([^']+)'$/.exec(cmd);
       if (touch) { files.set(touch[2], ""); return { out: "", code: 0 }; }
       const rm = /^rm -f '([^']+)'$/.exec(cmd);
       if (rm) { files.delete(rm[1]); return { out: "", code: 0 }; }
-      if (/^touch '([^']+)'$/.test(cmd)) { files.set("/data/local/tmp/tg/stop", ""); if (procPids.has(42)) procPids.delete(42); files.delete("/data/local/tmp/tg/ui.pid"); return { out: "", code: 0 }; }
+      if (/^touch '([^']+)'$/.test(cmd)) { files.set("/data/local/tmp/tg/stop", ""); if (procPids.has(42)) procPids.delete(42); files.delete("/data/local/tmp/tg/ui.pid"); files.delete("/data/local/tmp/tg/launch.lock"); return { out: "", code: 0 }; }
       return { out: "", code: 0 };
     },
     async push() {},
@@ -34,6 +36,8 @@ function fakeDevice() {
     commands.push(`SVC ${cmd}`);
     if (cmd.includes("tg_boot.sh")) {
       procPids.add(42);
+      files.set("/data/local/tmp/tg/launch.lock", "");
+      files.set("/data/local/tmp/tg/launch.lock/boot", files.get("/proc/sys/kernel/random/boot_id") ?? "boot-a\n");
       files.set("/data/local/tmp/tg/ui.pid", "42\n");
       files.set("/data/tinkerglass/run/health", "pid=42 loaded=3 expected=3 frames=12 t=2\n");
     }
@@ -61,6 +65,47 @@ test("startFlatSession launches through dji_services, polls pid and stops via st
   assert.equal(dev.files.has("/data/local/tmp/tg/DISABLED"), true);
   await setFlatBootDisabled(dev, false);
   assert.equal(dev.files.has("/data/local/tmp/tg/DISABLED"), false);
+});
+
+test("flatSessionStatus ignores a ui.pid and lock left by an earlier boot", async () => {
+  const fw = firmwareInfo("01.00.0900", "zv300");
+  const { dev, runService } = fakeDevice();
+  dev.files.set("/proc/sys/kernel/random/boot_id", "boot-b\n");
+  dev.files.set("/data/local/tmp/tg/ui.pid", "42\n");
+  dev.pids.add(42);
+  dev.files.set("/data/local/tmp/tg/launch.lock", "");
+  dev.files.set("/data/local/tmp/tg/launch.lock/boot", "boot-a\n");
+  assert.equal((await flatSessionStatus(dev)).running, false, "stale lock hides ui.pid");
+  const st = await startFlatSession(dev, fw, runService, { pollMs: 1, timeoutMs: 200 });
+  assert.equal(st.running, true, "a fresh launcher starts");
+  assert.equal(dev.files.get("/data/local/tmp/tg/launch.lock/boot"), "boot-b\n");
+});
+
+test("flatSessionStatus needs the launcher's lock beside ui.pid", async () => {
+  const fw = firmwareInfo("01.00.0900", "zv300");
+  const { dev } = fakeDevice();
+  dev.files.set("/data/local/tmp/tg/ui.pid", "42\n");
+  dev.pids.add(42);
+  assert.equal((await flatSessionStatus(dev)).running, false, "no lock: the launcher is not running");
+});
+
+test("start waits for the old launcher to release its lock before launching", async () => {
+  const fw = firmwareInfo("01.00.0900", "zv300");
+  const { dev, runService } = fakeDevice();
+  dev.files.set("/proc/sys/kernel/random/boot_id", "boot-a\n");
+  dev.files.set("/data/local/tmp/tg/launch.lock", "");
+  dev.files.set("/data/local/tmp/tg/launch.lock/boot", "boot-a\n");
+  const logs: string[] = [];
+  const sh = dev.sh.bind(dev);
+  let lockChecks = 0;
+  dev.sh = async (cmd: string) => {
+    if (cmd === "test -e '/data/local/tmp/tg/launch.lock'" && ++lockChecks === 3) dev.files.delete("/data/local/tmp/tg/launch.lock");
+    return sh(cmd);
+  };
+  const st = await startFlatSession(dev, fw, runService, { pollMs: 1, timeoutMs: 200, log: (s) => logs.push(s) });
+  assert.equal(st.running, true);
+  assert.ok(logs.some((l) => l.includes("waiting for the stock UI to be back")));
+  assert.ok(dev.commands.some((c) => c.includes("SVC /system/bin/sh /vendor/tg_boot.sh")));
 });
 
 test("parseDumlFrames and blackboxReplyPayload match the service reply", () => {

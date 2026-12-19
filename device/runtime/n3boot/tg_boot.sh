@@ -15,15 +15,21 @@ log "start ctx=$(cat /proc/self/attr/current 2>/dev/null)"
 # One launcher at a time. The blackbox RCE executes each command twice (DUML retransmit)
 # and service retries can resend it; without this lock two launchers wait for the stock
 # UI together and both start dji_glasses.
+# The lock and ui.pid name the boot they were taken in: after a power cut their pids may be
+# other programs' by now, and the host uses the lock as proof that a launcher is running.
 LOCK=$S/launch.lock
+BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+own_lock() { echo "$BOOT_ID" > "$LOCK/boot"; echo $$ > "$LOCK/pid"; }
 take_lock() {
     mkdir -p $S 2>/dev/null
-    if mkdir "$LOCK" 2>/dev/null; then echo $$ > "$LOCK/pid"; return 0; fi
+    was=$(cat "$LOCK/boot" 2>/dev/null)
+    if [ -n "$was" ] && [ "$was" != "$BOOT_ID" ]; then rm -rf "$LOCK"; rm -f $S/ui.pid; fi
+    if mkdir "$LOCK" 2>/dev/null; then own_lock; return 0; fi
     lp=$(cat "$LOCK/pid" 2>/dev/null)
     if [ -z "$lp" ]; then sleep 1; lp=$(cat "$LOCK/pid" 2>/dev/null); fi
     if [ -n "$lp" ] && kill -0 "$lp" 2>/dev/null; then return 1; fi
     rm -rf "$LOCK" 2>/dev/null
-    if mkdir "$LOCK" 2>/dev/null; then echo $$ > "$LOCK/pid"; return 0; fi
+    if mkdir "$LOCK" 2>/dev/null; then own_lock; return 0; fi
     return 1
 }
 take_lock || { log "another launcher holds $LOCK, exit"; exit 0; }
@@ -31,6 +37,8 @@ trap 'rm -rf "$LOCK" 2>/dev/null' 0
 
 INDEX=/data/tinkerglass/current/flat.index
 [ -f "$INDEX" ] || { log "no flat.index, stay stock"; exit 0; }
+# ui.pid outlives a restart of the goggles, and the stock UI often gets the same pid then
+[ "$(cat $S/ui.boot 2>/dev/null)" = "$BOOT_ID" ] || rm -f $S/ui.pid
 if [ -f $S/ui.pid ] && kill -0 "$(cat $S/ui.pid 2>/dev/null)" 2>/dev/null; then
     log "modded UI already running (pid $(cat $S/ui.pid))"
     exit 0
@@ -67,6 +75,7 @@ for i in 1 2 3 4; do pidof dji_glasses >/dev/null || break; pkill -9 -x dji_glas
 LD_PRELOAD="$P" TG_EXPECT=$N TG_CURRENT_DIR=/data/tinkerglass/current \
     /system/bin/dji_glasses -g -f > $S/ui.log 2>&1 < /dev/null &
 UI=$!
+echo "$BOOT_ID" > $S/ui.boot
 echo $UI > $S/ui.pid
 log "modded UI pid=$UI"
 while kill -0 $UI 2>/dev/null; do

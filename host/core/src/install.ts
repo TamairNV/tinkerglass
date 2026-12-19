@@ -110,9 +110,14 @@ async function installVendorFlat(dev: Device, bundle: Bundle, sel: Selection, op
     opts.step?.("start");
     await start();
     if (sel.bootStart) {
-      // an explicit boot-start install (or keeping an armed one) clears an off/kill-switch marker
-      await setFlatBootDisabled(dev, false);
-      await setFlatBootOff(dev, false);
+      // an explicit boot-start install (or keeping an armed one) clears an off/kill-switch marker;
+      // a failure here must not roll back the running install
+      try {
+        await setFlatBootDisabled(dev, false);
+        await setFlatBootOff(dev, false);
+      } catch (e) {
+        log(`warning: the boot start markers stayed as they were: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
     opts.step?.("finish");
     // the new version runs: nothing from here on undoes the install

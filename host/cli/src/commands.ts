@@ -402,9 +402,29 @@ async function openFlatRunner(fw: FirmwareInfo, log: (s: string) => void, ser?: 
   const { makeBlackboxServiceRunner } = await import("../../core/src/n3service.ts");
   const usb = new usbMod.WebUSB({ allowAllDevices: true });
   const devs = (await usb.getDevices()).filter((x) => x.vendorId === device.usb.vid);
+  // A `usb:<bus>-<port>` path (what --serial accepts when two goggles report the same
+  // placeholder serial) names no USB serialNumber: resolve the port's product string from
+  // sysfs and pick by that instead. Only Linux has sysfs; elsewhere the path is refused.
+  if (ser?.startsWith("usb:")) {
+    const port = ser.slice("usb:".length);
+    let product = "";
+    try { product = (await import("node:fs")).readFileSync(`/sys/bus/usb/devices/${port}/product`, "utf8").trim(); } catch { product = ""; }
+    if (!product) throw new Error(`cannot resolve ${ser} to a USB device (no /sys/bus/usb/devices/${port}/product); use a serial or a single connected goggles`);
+    const byPort = devs.filter((x) => x.productName === product);
+    if (byPort.length !== 1) throw new Error(`${ser} (${product}) does not name exactly one connected DJI device (${byPort.length})`);
+    log(`dji_services channel: ${product} (${ser})`);
+    const h = await openBlackboxLink(usb, { pick: async () => byPort[0], log });
+    return { runService: makeBlackboxServiceRunner(fw.n3Adb, h.link), close: h.close };
+  }
   const matches = ser ? devs.filter((x) => x.serialNumber === ser) : devs;
-  const pool = matches.length ? matches : devs;
-  const d = pool.find((x) => /goggle/i.test(x.productName ?? "")) ?? pool[0];
+  if (matches.length !== devs.length || devs.length > 1) {
+    // Several goggles can be attached (and even share one placeholder serial): never
+    // silently pick the first, the service commands must reach the requested unit.
+    const names = devs.map((x) => `${x.productName} (serial ${x.serialNumber})`).join("; ");
+    if (matches.length !== 1)
+      throw new Error(`several DJI goggles are attached (${names}); --serial must name exactly one (a usb:<bus>-<port> path does)`);
+  }
+  const d = matches.find((x) => /goggle/i.test(x.productName ?? "")) ?? matches[0];
   if (!d) throw new Error("flat /vendor install needs the goggles' USB device for the dji_services service channel");
   const h = await openBlackboxLink(usb, { pick: async () => d, log });
   return { runService: makeBlackboxServiceRunner(fw.n3Adb, h.link), close: h.close };
@@ -938,9 +958,18 @@ register("adb", {
     const usb = new usbMod.WebUSB({ allowAllDevices: true });
     const devs = await usb.getDevices();
     const dji = devs.filter((x) => x.vendorId === device.usb.vid);
-    const matches = ser ? dji.filter((x) => x.serialNumber === ser) : dji;
+    let matches = ser ? dji.filter((x) => x.serialNumber === ser) : dji;
+    // Two attached goggles can share one placeholder serial: --serial=usb:<bus>-<port>
+    // names none of them; resolve the port's product string from sysfs instead.
+    if (ser?.startsWith("usb:")) {
+      const port = ser.slice("usb:".length);
+      let product = "";
+      try { product = (await import("node:fs")).readFileSync(`/sys/bus/usb/devices/${port}/product`, "utf8").trim(); } catch { product = ""; }
+      if (!product) throw new Error(`cannot resolve ${ser} to a USB device (no /sys/bus/usb/devices/${port}/product)`);
+      matches = dji.filter((x) => x.productName === product);
+    }
     if (ser && !matches.length) throw new Error("no DJI USB device matches the requested serial; no device was switched");
-    if (ser && matches.length > 1) throw new Error("several DJI USB devices match the requested serial; no device was switched");
+    if (matches.length > 1) throw new Error(`several DJI goggles are attached (${matches.map((x) => x.productName).join("; ")}); --serial must name exactly one (a usb:<bus>-<port> path does)`);
     const d = matches.find((x) => /goggle/i.test(x.productName ?? "")) ?? matches[0];
     if (!d) throw new Error(unopenedReason(usbMod));
     const r = await enableAdb(usb, {

@@ -63,11 +63,11 @@ function root(conf?: string, mods = bundle(background)) {
 }
 
 const remember = (r: string) => join(r, "data/tinkerglass/run/settings.remember");
-function run(r: string, keys: string, dump?: string, keepFocus = false, text?: string) {
+function run(r: string, keys: string, dump?: string, keepFocus = false, text?: string, extraEnv?: Record<string, string>) {
   if (!keepFocus) rmSync(remember(r), { force: true });
   const p = spawnSync(BIN, [], {
     env: { ...process.env, TG_ROOT: r, TG_UI_KEYS: keys, TG_UI_FONTS: join(REPO, "device/lib/ui/font"),
-      ...(dump ? { TG_UI_DUMP: dump } : {}), ...(text ? { TG_UI_TEXT: text } : {}) },
+      ...(dump ? { TG_UI_DUMP: dump } : {}), ...(text ? { TG_UI_TEXT: text } : {}), ...extraEnv },
     encoding: "utf8", timeout: 20000,
   });
   assert.equal(p.status, 0, p.stderr);
@@ -451,6 +451,13 @@ test("Power off asks first, then requests power-off from the running session", a
     holder.stdin.end("stop\n");
     await new Promise((resolve) => holder.once("exit", resolve));
   }
+});
+
+test("flat N3 backend: power requests work without a tgd session lock", () => {
+  const r = root();
+  mkdirSync(join(r, "data/tinkerglass/run"), { recursive: true });
+  run(r, `${SYSTEM},OK,LEFT,OK`, undefined, false, undefined, { TG_CURRENT_DIR: "/data/tinkerglass/current" });
+  assert.equal(readFileSync(join(r, "data/tinkerglass/run/power.req"), "utf8"), "reboot\n");
 });
 
 test("confirmation dialogs do not show navigation hints", () => {

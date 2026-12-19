@@ -457,6 +457,15 @@ int tgd_power_off(void) {
 #endif
 }
 
+/* Used by the flat N3 launcher once it has stopped the modded UI and its console apps. */
+static int cmd_power_now(const char *what) {
+    if (!what || (strcmp(what, "reboot") && strcmp(what, "off")))
+        return tgd_fail("usage: tgd power-now reboot|off");
+    if ((!strcmp(what, "off") ? tgd_power_off() : tgd_power_reboot()) != 0)
+        return tgd_fail("power action failed");
+    return ok();
+}
+
 /* tgd power reboot|off: ask the running session (the request file it watches, like stop.req). */
 static int cmd_power(const char *what) {
     if (!what || (strcmp(what, "reboot") && strcmp(what, "off"))) return tgd_fail("usage: tgd power reboot|off");
@@ -539,6 +548,7 @@ int main(int argc, char **argv) {
     if (!strcmp(c, "safe") && argc >= 3) return cmd_safe(!strcmp(argv[2], "on"));
     if (!strcmp(c, "usb")) return cmd_usb(argc >= 3 ? argv[2] : NULL);
     if (!strcmp(c, "power")) return cmd_power(argc >= 3 ? argv[2] : NULL);
+    if (!strcmp(c, "power-now")) return cmd_power_now(argc >= 3 ? argv[2] : NULL);
     if (!strcmp(c, "config")) return cmd_config(argc, argv);
     if (!strcmp(c, "journal") && argc >= 3) {
         char msg[400] = "";

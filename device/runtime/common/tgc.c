@@ -198,7 +198,9 @@ int tgc_session_running(void) {
 
 int tgc_power_request(int off) {
     char p[TGC_PATH_MAX];
-    if (!tgc_session_running()) { errno = ESRCH; return -1; }
+    /* The flat N3 launcher has no tgd session lock; it watches power.req itself. */
+    const char *flat = getenv("TG_CURRENT_DIR");
+    if (!tgc_session_running() && !(flat && *flat)) { errno = ESRCH; return -1; }
     tgc_join(p, sizeof p, TG_PATH_RUN, TG_FILE_POWER_REQ);
     return tgc_write_str(p, off ? "off\n" : "reboot\n") < 0 ? -1 : 0;
 }

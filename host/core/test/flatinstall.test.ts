@@ -69,6 +69,10 @@ function fakeDevice(stockGps: Uint8Array) {
       if (rm) { files.delete(rm[1]); return { out: "", code: 0 }; }
       const gone = /^test ! -e '([^']+)'$/.exec(cmd);
       if (gone) return { out: "", code: files.has(gone[1]) ? 1 : 0 };
+      if (cmd.startsWith("stat -c '%a %n' ")) {
+        const out = [...files.entries()].map(([p, e]) => `${e.mode.padStart(4, "0")} ${p}`).join("\n") + "\n";
+        return { out, code: 0 };
+      }
       return { out: "", code: 0 };
     },
     async push(path: string, data: Uint8Array, mode = 0o644) {
@@ -166,6 +170,21 @@ test("uninstallFlat removes the flat vendor files and restores stock gps.default
   assert.deepEqual([...dev.files.keys()].filter((k) => k.startsWith("/vendor/")), ["/vendor/lib64/gps.default.so"]);
   assert.deepEqual(dev.files.get("/vendor/lib64/gps.default.so")!.data, stock);
   assert.ok(dev.commands.includes("mount -o remount,ro /vendor"));
+});
+
+test("installFlat leaves unchanged /vendor files alone on a reinstall", async () => {
+  const bundle = await fixture();
+  const stock = syntheticElf();
+  const patched = swapGpsHook(stock, { gps_soname: "gps.default.so", gps_needed: "/vendor/b.so" });
+  const fw = n3WithSyntheticGps(stock, patched);
+  const { dev, svc } = fakeDevice(stock);
+  await installFlat(dev, bundle, { mods: ["analog"], bootStart: false }, fw, svc, { bootHook: true });
+  const calls: string[] = [];
+  const wrapped = async (cmd: string) => { calls.push(cmd); return svc(cmd); };
+  const logs: string[] = [];
+  await installFlat(dev, bundle, { mods: ["analog"], bootStart: false }, fw, wrapped, { bootHook: true, log: (s) => logs.push(s) });
+  assert.deepEqual(calls, [], "no /vendor file was rewritten");
+  assert.ok(logs.some((l) => l.includes("already current")));
 });
 
 test("install()/uninstall() route vendor_flat firmware through the flat pipeline", async () => {

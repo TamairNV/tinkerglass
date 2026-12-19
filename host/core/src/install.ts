@@ -109,6 +109,11 @@ async function installVendorFlat(dev: Device, bundle: Bundle, sel: Selection, op
     opts.step?.("commit");
     opts.step?.("start");
     await start();
+    if (sel.bootStart) {
+      // an explicit boot-start install (or keeping an armed one) clears an off/kill-switch marker
+      await setFlatBootDisabled(dev, false);
+      await setFlatBootOff(dev, false);
+    }
     opts.step?.("finish");
     // the new version runs: nothing from here on undoes the install
     await sweepFlat(dev, fw, run, log).catch((e: unknown) => log(`warning: files of an earlier version stay in /vendor: ${e instanceof Error ? e.message : String(e)}`));

@@ -304,6 +304,22 @@ test("readInstalledMods reads a flat install snapshot", async () => {
   assert.equal(snap!.flat?.["mods/analog/release.json"], undefined);
 });
 
+test("install with bootStart clears a previous BOOT_OFF marker on flat", async () => {
+  const bundle = await fixture();
+  const stock = syntheticElf();
+  const patched = swapGpsHook(stock, { gps_soname: "gps.default.so", gps_needed: "/vendor/b.so" });
+  const fw = n3WithSyntheticGps(stock, patched);
+  const { dev, svc } = fakeDevice(stock);
+  dev.firmware = fw; dev.permissive = false;
+  dev.files.set("/data/local/tmp/tg/BOOT_OFF", { data: new Uint8Array(), mode: "0644" });
+  const res = await install(dev, bundle, { mods: ["analog"], bootStart: true }, {
+    firmware: fw, target: "vendor", log: () => {}, runService: svc, flatStart: async () => {},
+  });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(dev.files.has("/data/local/tmp/tg/BOOT_OFF"), false);
+  assert.equal(dev.files.has("/data/local/tmp/tg/DISABLED"), false);
+});
+
 test("install()/uninstall() route vendor_flat firmware through the flat pipeline", async () => {
   const bundle = await fixture();
   const stock = syntheticElf();

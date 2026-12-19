@@ -3,9 +3,10 @@
 // WebUSB client). Works with navigator.usb in the browser and with the `usb`
 // package's WebUSB implementation in Node. Sends the firmware's known cmd_id
 // only; the 0x60–0x6F scan of unknown commands needs allowScan (Developer mode).
-import { detectPlatform, device as contract, firmwareInfo, n3AdbConfig, targetPlatform, type FirmwareInfo } from "./contract.ts";
+import { detectPlatform, device as contract, firmwareInfo, n3AdbConfig, targetPlatform, type FirmwareInfo, type N3Adb } from "./contract.ts";
 import { DUML_PORTS, enablePlan, parseHandshake, type DumlPort } from "./duml.ts";
-import { blackboxStatusExchange, makeUsbBlackboxLink, type BlackboxLink } from "./n3service.ts";
+import { blackboxStatusExchange, makeBlackboxServiceRunner, makeUsbBlackboxLink, type BlackboxLink } from "./n3service.ts";
+import { provisionBootAdb } from "./bootadb.ts";
 import { sleep } from "./device.ts";
 
 export interface EnableResult {
@@ -121,6 +122,44 @@ async function sendUntilGone(usb: USB, d: USBDevice, pipe: Pipe, pkts: Uint8Arra
   }
 }
 
+/** Run the N3's allowed ADB command over dji_blackbox; returns its cmd_id once it ran. */
+async function enableN3(usb: USB, d: USBDevice, pipe: Pipe, n3: N3Adb, log: (s: string) => void): Promise<number> {
+  const link = makeUsbBlackboxLink(d as unknown as Parameters<typeof makeUsbBlackboxLink>[0], pipe.epOut, pipe.epIn);
+  const opts = { timeoutMs: 8000, retries: 8, busyDelayMs: 400 };
+  // a fresh unit has no boot-adb.sh: the allowed command would run nothing
+  await provisionBootAdb(makeBlackboxServiceRunner(n3, link, opts), (cmd) => blackboxStatusExchange(n3, link, cmd, opts), log);
+
+  log(`enabling ADB (N3 blackbox 0x${n3.cmd_set.toString(16)}/0x${n3.cmd_id.toString(16)})…`);
+  let gone = false;
+  const onDisc = (e: USBConnectionEvent) => { if (e.device === d) gone = true; };
+  usb.addEventListener("disconnect", onDisc);
+  try {
+    // One shot, no resend: each execution re-runs the USB switch, and two overlapping runs
+    // can leave the gadget half-reconfigured.
+    let st: number | null;
+    try {
+      st = await blackboxStatusExchange(n3, link, n3.adb_command, { timeoutMs: 12000, retries: 0 });
+    } catch (e) {
+      throw new Error(`could not send the N3 ADB command over USB: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (st === null) {
+      // The switch usually cuts the reply off. The event can trail the failed read.
+      for (let i = 0; i < 20 && !gone; i++) await sleep(100);
+      if (!gone) throw new Error("the goggles did not switch to ADB: no reply from the command and no USB disconnect; try again");
+      log("the goggles left USB to switch to ADB");
+    } else if (st === 0x00 || st === 0xe8) {
+      log(`boot-adb.sh ran (status 0x${st.toString(16)}); the goggles switch USB within a few seconds`);
+    } else if (st === 0xd7) {
+      throw new Error("the dji_blackbox exporter was busy; wait a few seconds and try again");
+    } else {
+      throw new Error(`the goggles did not run the ADB command (status 0x${st.toString(16)}${st === 0xe0 ? ", no handler" : ""})`);
+    }
+    return n3.cmd_id;
+  } finally {
+    usb.removeEventListener("disconnect", onDisc);
+  }
+}
+
 export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResult> {
   const { log } = opts;
   const d = opts.pick ? await opts.pick() : await usb.requestDevice({ filters: [{ vendorId: contract.usb.vid }] });
@@ -170,23 +209,12 @@ export async function enableAdb(usb: USB, opts: EnableOpts): Promise<EnableResul
   const useN3 = opts.isN3 ? opts.isN3({ device: hsDevice, firmware: fwVersion }) : fw.n3Adb !== null;
   let cmdId: number | null;
   if (useN3) {
-    const n3 = (fw.n3Adb ?? n3AdbConfig("zv300"))!;
-    // One shot at the allowed command, no resend: each execution re-runs the USB
-    // switch, and two overlapping runs can leave the gadget half-reconfigured. A
-    // reply (00/e8) confirms it ran; no reply at all is fine too — the callers
-    // (CLI and web) wait for the goggles to come back in ADB mode anyway.
-    log(`enabling ADB (N3 blackbox 0x${n3.cmd_set.toString(16)}/0x${n3.cmd_id.toString(16)})…`);
-    const link = makeUsbBlackboxLink(d as unknown as Parameters<typeof makeUsbBlackboxLink>[0], live.epOut, live.epIn);
-    let st: number | null;
     try {
-      st = await blackboxStatusExchange(n3, link, n3.adb_command, { timeoutMs: 12000, retries: 0 });
+      cmdId = await enableN3(usb, d, live, (fw.n3Adb ?? n3AdbConfig("zv300"))!, log);
     } catch (e) {
-      throw new Error(`could not send the N3 ADB command over USB: ${e instanceof Error ? e.message : String(e)}`);
+      try { await d.close(); } catch { /* ignore */ }
+      throw e;
     }
-    if (st === 0xd7) throw new Error("the dji_blackbox exporter was busy; wait a few seconds and try again");
-    if (st === null) log("no reply from the command; the goggles may still be switching USB — the next step waits for them in ADB mode");
-    else log(`boot-adb.sh ran (status 0x${st.toString(16)}); the goggles switch USB within a few seconds`);
-    cmdId = n3.cmd_id;
   } else {
     if (fw.adbCmdId === null) {
       try { await d.close(); } catch { /* ignore */ }

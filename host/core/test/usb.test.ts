@@ -90,7 +90,9 @@ function fakeUsbSession(handshakeXml: string, n3Answer = 0x00) {
         for (const fn of listeners) fn({ device: dev } as unknown as USBConnectionEvent);
       }
       if (copy[9] === 0x19 && n3Answer >= 0) {
-        replies.push(frame([copy[5], copy[4], copy[6], copy[7], 0xc0, copy[9], copy[10], n3Answer]));
+        const cmd = new TextDecoder().decode(copy.subarray(15, copy.length - 3)).replace(/^foo;/, "");
+        const st = cmd.startsWith("test -f ") ? 0x00 : n3Answer;
+        replies.push(frame([copy[5], copy[4], copy[6], copy[7], 0xc0, copy[9], copy[10], st]));
       }
       return { status: "ok", bytesWritten: copy.length };
     },
@@ -113,11 +115,12 @@ test("enableAdb dispatches N3 blackbox 19/31 frame when handshake reports zv300"
   assert.equal(r.alreadyEnabled, false);
   assert.equal(r.firmware.version, "01.00.0900");
   assert.equal(r.cmdId, firmware.platforms.zv300.n3_adb.cmd_id);
-  const enablePkts = sent.filter((p) => p[9] !== 0x00);
-  assert.equal(enablePkts.length, 1);
-  const seq = enablePkts[0][6] | (enablePkts[0][7] << 8);
   const n3 = firmware.platforms.zv300.n3_adb;
-  assert.equal(hex(enablePkts[0]), hex(blackboxCommandFrame(n3.adb_command, seq, n3)));
+  const cmds = sent.filter((p) => p[9] === 0x19).map((p) => new TextDecoder().decode(p.subarray(15, p.length - 3)).replace(/^foo;/, ""));
+  assert.deepEqual(cmds, ["test -f /data/dji/boot-adb.sh", n3.adb_command], "probe, then the command once");
+  const adbPkt = sent.filter((p) => p[9] === 0x19).find((p) => new TextDecoder().decode(p.subarray(15, p.length - 3)).endsWith(n3.adb_command))!;
+  const seq = adbPkt[6] | (adbPkt[7] << 8);
+  assert.equal(hex(adbPkt), hex(blackboxCommandFrame(n3.adb_command, seq, n3)));
 });
 
 test("enableAdb keeps the G3 WMS 07/64 path unchanged for non-N3 handshakes", async () => {
@@ -146,9 +149,10 @@ test("enableAdb honors the injectable isN3 override", async () => {
   });
   assert.deepEqual(seen, [{ device: "unknown", firmware: "01.00.0900" }]);
   assert.equal(r.cmdId, firmware.platforms.zv300.n3_adb.cmd_id);
-  const enablePkts = sent.filter((p) => p[9] !== 0x00);
-  assert.equal(enablePkts.length, 1);
-  const seq = enablePkts[0][6] | (enablePkts[0][7] << 8);
   const n3 = firmware.platforms.zv300.n3_adb;
-  assert.equal(hex(enablePkts[0]), hex(blackboxCommandFrame(n3.adb_command, seq, n3)));
+  const cmds = sent.filter((p) => p[9] === 0x19).map((p) => new TextDecoder().decode(p.subarray(15, p.length - 3)).replace(/^foo;/, ""));
+  assert.deepEqual(cmds, ["test -f /data/dji/boot-adb.sh", n3.adb_command], "probe, then the command once");
+  const adbPkt = sent.filter((p) => p[9] === 0x19).find((p) => new TextDecoder().decode(p.subarray(15, p.length - 3)).endsWith(n3.adb_command))!;
+  const seq = adbPkt[6] | (adbPkt[7] << 8);
+  assert.equal(hex(adbPkt), hex(blackboxCommandFrame(n3.adb_command, seq, n3)));
 });

@@ -41,6 +41,28 @@ export interface FlatPlan {
   data: FlatStageFile[];
 }
 
+export interface FlatIndexFile { dest: string; mode: string; hash: string; size: number }
+
+/** The file entries of an installed flat.index, checked. Used to read a previous install back. */
+export function flatIndexFiles(text: string, cfg: FlatInstallConfig): { all: FlatIndexFile[] } {
+  const safe = (path: string) => /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(path) && !path.split("/").some((part) => part === "." || part === "..");
+  const all: FlatIndexFile[] = [];
+  const seen = new Set<string>();
+  for (const f of text.split("\n").map((line) => line.split(" "))) {
+    if (f[0] !== "file") continue;
+    const [, kind, dest, mode, hash, size] = f;
+    const data = kind === "data" && !!dest?.startsWith(`${cfg.data_current}/`) && safe(dest.slice(cfg.data_current.length + 1));
+    const vendor = kind === "vendor" && /^\/vendor\/[A-Za-z0-9._-]+$/.test(dest ?? "");
+    if (f.length !== 6 || !(data || vendor) || !/^[0-7]{3,4}$/.test(mode ?? "") ||
+        !/^[0-9a-f]{64}$/.test(hash ?? "") || !/^\d+$/.test(size ?? "") || !Number.isSafeInteger(Number(size)) ||
+        seen.has(dest) || all.length >= device.limits.max_files)
+      throw new Error("invalid installed index file");
+    seen.add(dest);
+    all.push({ dest, mode: mode.padStart(4, "0"), hash, size: Number(size) });
+  }
+  return { all };
+}
+
 /** Preload path in Plan.index (`preload <path>` lines, loader first). */
 function preloadPaths(index: string): string[] {
   const out: string[] = [];

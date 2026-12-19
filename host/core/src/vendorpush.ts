@@ -67,8 +67,12 @@ export function uniqueStagePaths(stageDir: string, dest: string, existing = fals
   return { stage: `${stageDir}/.tg_${h}`, tmp: `/vendor/.tg_${h}` };
 }
 
+export function validVendorMode(mode: string): boolean {
+  return mode === "0644" || mode === "0755";
+}
+
 function checkMode(mode: string): void {
-  if (mode !== "0644" && mode !== "0755") throw new Error("invalid file mode");
+  if (!validVendorMode(mode)) throw new Error("invalid file mode");
 }
 
 /** The dji_services shell line that installs the staged bytes as `dest` (cp -> sync -> mv -> chmod -> sync -> rm stage). */

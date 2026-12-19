@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } from "../src/bundle.ts";
 import { device, firmwareInfo, type FirmwareInfo } from "../src/contract.ts";
 import type { Device, ShellResult } from "../src/device.ts";
-import { installFlat, uninstallFlat } from "../src/flatinstall.ts";
+import { installFlat, readFlatSnapshot, uninstallFlat } from "../src/flatinstall.ts";
 import { install, uninstall } from "../src/install.ts";
 import { md5Hex, swapGpsHook, type GpsPatchConfig } from "../src/gpshook.ts";
 import { validateManifest, type Manifest } from "../src/mod/manifest.ts";
@@ -27,7 +27,7 @@ function syntheticElf(): Uint8Array {
   return b;
 }
 
-async function fixture() {
+async function fixture(version = "0.1.0") {
   const files = new Map<string, Uint8Array>();
   const entry = async (path: string, data: string, label: FileEntry["label"], mode: FileEntry["mode"] = "0644") => {
     files.set(path, enc(data));
@@ -35,7 +35,7 @@ async function fixture() {
   };
   const core = (id: string): Manifest => validateManifest({ schema: 2, id, name: id, version: "1.0.0", summary: "core", build: { preload: { src: ["x.c"] } } });
   const meta: BundleMeta = {
-    schema: 2, name: "tinkerglass", version: "0.1.0", sdk: device.sdk,
+    schema: 2, name: "tinkerglass", version, sdk: device.sdk,
     runtime: { files: [await entry("bin/tgd", "tgd", "exec", "0755"), await entry("lib/loader.so", "loader", "lib"),
       await entry("lib/b.so", "bso", "lib"), await entry("boot.sh", "#!/system/bin/sh\n", "exec", "0755")] },
     mods: [
@@ -67,6 +67,15 @@ function fakeDevice(stockGps: Uint8Array) {
       if (cmd === "mount") return { out: `/dev/block/x /vendor ext4 ${rw ? "rw" : "ro"},seclabel 0 0\n`, code: 0 };
       const rm = /^rm -f '([^']+)'$/.exec(cmd);
       if (rm) { files.delete(rm[1]); return { out: "", code: 0 }; }
+      const rmSync = /^rm -f '([^']+)' && sync$/.exec(cmd);
+      if (rmSync) { files.delete(rmSync[1]); return { out: "", code: 0 }; }
+      const mvSync = /^sync && mv -f '([^']+)' '([^']+)' && sync$/.exec(cmd);
+      if (mvSync) {
+        const e = files.get(mvSync[1]);
+        if (!e) return { out: "", code: 1 };
+        files.set(mvSync[2], e); files.delete(mvSync[1]);
+        return { out: "", code: 0 };
+      }
       const gone = /^test ! -e '([^']+)'$/.exec(cmd);
       if (gone) return { out: "", code: files.has(gone[1]) ? 1 : 0 };
       if (cmd.startsWith("stat -c '%a %n' ")) {
@@ -184,7 +193,52 @@ test("installFlat leaves unchanged /vendor files alone on a reinstall", async ()
   const logs: string[] = [];
   await installFlat(dev, bundle, { mods: ["analog"], bootStart: false }, fw, wrapped, { bootHook: true, log: (s) => logs.push(s) });
   assert.deepEqual(calls, [], "no /vendor file was rewritten");
-  assert.ok(logs.some((l) => l.includes("already current")));
+  assert.ok(logs.some((l) => l.includes("unchanged")));
+});
+
+test("a previous install with a vendor mode the writer cannot restore is refused before changes", async () => {
+  const bundle = await fixture();
+  const stock = syntheticElf();
+  const patched = swapGpsHook(stock, { gps_soname: "gps.default.so", gps_needed: "/vendor/b.so" });
+  const fw = n3WithSyntheticGps(stock, patched);
+  const { dev, svc } = fakeDevice(stock);
+  await installFlat(dev, bundle, { mods: ["analog"], bootStart: false }, fw, svc, { bootHook: true });
+  const index = dev.files.get("/data/tinkerglass/current/flat.index")!;
+  const text = new TextDecoder().decode(index.data).replace("file vendor /vendor/tg_loader.so 0644 ", "file vendor /vendor/tg_loader.so 0750 ");
+  dev.files.set("/data/tinkerglass/current/flat.index", { data: enc(text), mode: "0644" });
+  dev.files.get("/vendor/tg_loader.so")!.mode = "0750";
+  await assert.rejects(() => readFlatSnapshot(dev, fw), /cannot restore \/vendor\/tg_loader\.so with mode 0750/);
+  dev.firmware = fw; dev.permissive = false;
+  const calls = dev.commands.length;
+  await assert.rejects(() => install(dev, bundle, { mods: ["analog"], bootStart: false }, {
+    firmware: fw, target: "vendor", log: () => {}, runService: svc, flatStart: async () => {},
+  }), /cannot restore .*0750/);
+  assert.equal(dev.commands.length, calls, "nothing was touched");
+});
+
+test("a new version that fails to start is rolled back to the previous one", async () => {
+  const oldBundle = await fixture("0.1.0"), newBundle = await fixture("0.2.0");
+  const stock = syntheticElf();
+  const patched = swapGpsHook(stock, { gps_soname: "gps.default.so", gps_needed: "/vendor/b.so" });
+  const fw = n3WithSyntheticGps(stock, patched);
+  const { dev, svc } = fakeDevice(stock);
+  dev.firmware = fw; dev.permissive = false;
+  const first = await install(dev, oldBundle, { mods: ["analog"], bootStart: false }, {
+    firmware: fw, target: "vendor", log: () => {}, runService: svc, flatStart: async () => {},
+  });
+  assert.equal(first.ok, true);
+  let starts = 0;
+  const res = await install(dev, newBundle, { mods: ["analog"], bootStart: false }, {
+    firmware: fw, target: "vendor", log: () => {}, runService: svc,
+    flatStart: async () => { if (++starts === 1) throw new Error("did not become healthy"); },
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.rolledBack, true);
+  assert.match(res.error ?? "", /did not start: did not become healthy/);
+  assert.equal(starts, 2, "previous version restarted");
+  const index = new TextDecoder().decode(dev.files.get("/data/tinkerglass/current/flat.index")!.data);
+  assert.match(index, /^version 0\.1\.0$/m);
+  assert.ok(dev.files.has("/vendor/tg_loader.so"));
 });
 
 test("install()/uninstall() route vendor_flat firmware through the flat pipeline", async () => {

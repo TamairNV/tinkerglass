@@ -104,3 +104,7 @@ test("flat plan maps the boot starter and launcher to /vendor", async () => {
   assert.equal(flat.vendor.find((f) => f.dest === "/vendor/tg_boot.sh")!.mode, "0755");
   assert.ok(flat.index.includes("file vendor /vendor/tg_boot.sh 0755"));
 });
+
+test("bundle ingress rejects a mode outside the file allowlist", async () => {
+  await assert.rejects(fixture([{ path: "extra", data: "x", label: "file", mode: "0777" as FileEntry["mode"] }]), /invalid file mode/);
+});

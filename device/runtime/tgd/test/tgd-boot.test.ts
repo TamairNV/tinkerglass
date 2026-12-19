@@ -370,6 +370,7 @@ describe("boot", () => {
   test("crash loop falls back to stock and names the suspect", async () => {
     const r = makeRoot();
     installArmed(r);
+    r.env.TG_TEST_HEALTH_MS = "60000";   // crashes are instant; a slow spawn under load must not look "not healthy"
     writeFileSync(join(r.dir, "ui.mode"), "crash-in-init");
     const code = await exited(session(r, "boot"));
     assert.equal(code, 1);

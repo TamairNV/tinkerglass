@@ -8,7 +8,7 @@ import { detectLegacy, removeLegacy } from "./legacy.ts";
 import { dirName } from "./mod/manifest.ts";
 import { fitsRamInstall, makePlan, type Plan, type Selection } from "./plan.ts";
 import { requireInstallable, requirePermissive } from "./selinux.ts";
-import { installFlat, uninstallFlat } from "./flatinstall.ts";
+import { installFlat, readFlatSnapshot, rollbackFlat, sweepFlat, uninstallFlat } from "./flatinstall.ts";
 import type { ServiceRunner } from "./vendorpush.ts";
 import { setFlatBootDisabled, startFlatSession, stopFlatSession } from "./flatsession.ts";
 import { kv, sessionView, waitHealthy, type SessionProgress } from "./session.ts";
@@ -23,6 +23,8 @@ export interface InstallOpts {
   step?: (s: Step) => void;
   progress?: (done: number, total: number) => void;
   healthTimeoutMs?: number;
+  /** test hook: how long a start may take to show a running session */
+  startGraceMs?: number;
   /** label for the device journal, e.g. "web 0.1.0" */
   client?: string;
   /** the one-time natartos migration: look for natartos and its leftovers, remove them with a
@@ -83,27 +85,54 @@ export interface InstallResult {
 /** Enforcing flat /vendor install (Goggles N3): data files as su, flat preloads via the two-domain
  *  push, gps.default.so boot hook, then the launcher start callback when given. */
 async function installVendorFlat(dev: Device, bundle: Bundle, sel: Selection, opts: InstallOpts): Promise<InstallResult> {
-  const { log } = opts;
+  const { log } = opts, fw = opts.firmware;
   opts.step?.("check");
-  await makePlan(bundle, { mods: sel.mods, bootStart: false }, opts.firmware.version, opts.firmware.platform);
+  const plan = await makePlan(bundle, { mods: sel.mods, bootStart: false }, fw.version, fw.platform);
   if (opts.target === "ram") throw new Error("a RAM install is not supported on this firmware: it installs flat into /vendor");
   requireInstallable(dev);
   await opts.preflight?.();
   if (!opts.runService) throw new Error("flat /vendor install needs the dji_services command runner (runService)");
+  const run = opts.runService, timeoutMs = opts.healthTimeoutMs ?? 20000;
+  const start = async () => {
+    if (opts.flatStart) await opts.flatStart(dev, log);
+    else await startFlatSession(dev, fw, run, { log, timeoutMs });
+  };
   opts.step?.("prepare");
-  opts.step?.("upload");
-  log("installing flat into /vendor and /data (enforcing backend)…");
-  const res = await installFlat(dev, bundle, { mods: sel.mods, bootStart: false }, opts.firmware, opts.runService, { log });
-  opts.step?.("commit");
-  opts.step?.("start");
-  if (opts.flatStart) {
-    await opts.flatStart(dev, log);
-  } else {
-    await startFlatSession(dev, opts.firmware, opts.runService, { log, timeoutMs: opts.healthTimeoutMs ?? 20000 });
+  const previous = await readFlatSnapshot(dev, fw, log);
+  let written = false;
+  try {
+    opts.step?.("upload");
+    log("installing flat into /vendor and /data (enforcing backend)…");
+    const res = await installFlat(dev, bundle, { mods: sel.mods, bootStart: false }, fw, run, { log });
+    written = true;
+    opts.step?.("commit");
+    opts.step?.("start");
+    await start();
+    opts.step?.("finish");
+    // the new version runs: nothing from here on undoes the install
+    await sweepFlat(dev, fw, run, log).catch((e: unknown) => log(`warning: files of an earlier version stay in /vendor: ${e instanceof Error ? e.message : String(e)}`));
+    log("flat install finished");
+    return { ok: true, plan: res.plan, status: null, rolledBack: false };
+  } catch (e) {
+    const why = `the new version ${written ? "did not start" : "could not be written"}: ${e instanceof Error ? e.message : String(e)}`;
+    log(why);
+    if (!previous) {
+      await stopFlatSession(dev, { log }).catch(() => undefined);
+      return { ok: false, plan, status: await status(dev).catch(() => null), rolledBack: false, error: why };
+    }
+    let rolledBack = false, rollbackError: string | undefined;
+    try {
+      log("returning to the previous version…");
+      await rollbackFlat(dev, fw, previous, run, log);
+      rolledBack = true;
+      await start();
+    } catch (f) {
+      rollbackError = `${rolledBack ? "the previous version is back, but did not start" : "returning to the previous version failed"}: ${f instanceof Error ? f.message : String(f)}`;
+      log(rollbackError);
+    }
+    return { ok: false, plan, status: await status(dev).catch(() => null), rolledBack, rollbackError,
+      error: rollbackError ? `${why}; ${rollbackError}` : why };
   }
-  opts.step?.("finish");
-  log("flat install finished");
-  return { ok: true, plan: res.plan, status: null, rolledBack: false };
 }
 
 async function upload(dev: Device, stage: string, plan: Plan, opts: InstallOpts): Promise<void> {
@@ -290,7 +319,7 @@ export async function install(dev: Device, bundle: Bundle, sel: Selection, opts:
   log(`waiting for the health check (${device.limits.health_check_s} s after the UI started)…`);
   const after = await waitHealthy(dev, {
     log, timeoutMs: opts.healthTimeoutMs, progress: opts.session, running: opts.running,
-    notUi: switched ? oldUi : undefined, dir: plan.dir,
+    notUi: switched ? oldUi : undefined, dir: plan.dir, startGraceMs: opts.startGraceMs,
   });
 
   opts.step?.("finish");

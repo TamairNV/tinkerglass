@@ -315,10 +315,22 @@ __attribute__((constructor)) static void tg_loader_init(void) {
     snprintf(list, sizeof list, "%s", pl ? pl : "");
     tgc_log('I', "loader", "SDK %s, %d module(s) expected", TG_SDK_VERSION, g_expected);
 
+    /* The loader itself is the first LD_PRELOAD entry and must not be probed as a
+     * module. TG_FILE_LOADER names the versioned layout's file; the flat N3 layout
+     * loads it as /vendor/tg_loader.so, so also compare against the file the linker
+     * actually loaded us from (dladdr). */
+    Dl_info self;
+    int have_self = dladdr((void *)&tg_loader_init, &self) && self.dli_fname;
+
     int idx = 0;
     char *save = NULL;
     for (char *p = strtok_r(list, ": ", &save); p; p = strtok_r(NULL, ": ", &save)) {
         if (strstr(p, TG_FILE_LOADER)) continue;
+        if (have_self) {
+            const char *a = strrchr(p, '/'), *b = strrchr(self.dli_fname, '/');
+            a = a ? a + 1 : p; b = b ? b + 1 : self.dli_fname;
+            if (!strcmp(a, b)) continue;
+        }
         if (idx >= MAX_MODS) { tgc_log('E', "loader", "too many modules"); break; }
         init_module(p, idx++);
     }

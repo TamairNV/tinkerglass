@@ -67,9 +67,18 @@ export function uniqueStagePaths(stageDir: string, dest: string, existing = fals
   return { stage: `${stageDir}/.tg_${h}`, tmp: `/vendor/.tg_${h}` };
 }
 
+export function validVendorMode(mode: string): boolean {
+  return mode === "0644" || mode === "0755";
+}
+
+function checkMode(mode: string): void {
+  if (!validVendorMode(mode)) throw new Error("invalid file mode");
+}
+
 /** The dji_services shell line that installs the staged bytes as `dest` (cp -> sync -> mv -> chmod -> sync -> rm stage). */
 export function serviceInstallCommand(stage: string, dest: string, mode: string, existing = false, tmp = VENDOR_TMP): string {
   if (existing) vendorExistingPath(dest); else flatVendorPath(dest);
+  checkMode(mode);
   return `cp ${shq(stage)} ${shq(tmp)} && sync && mv ${shq(tmp)} ${shq(dest)} && chmod ${mode} ${shq(dest)} && sync && rm -f ${shq(stage)}`;
 }
 
@@ -105,10 +114,10 @@ export function vendorIsRw(mountOut: string): boolean {
   return opts !== null && /(?:^|,)rw(?:,|$)/.test(opts.trim());
 }
 
-/** True when `mount` output shows /vendor mounted read-only (or not listed). */
+/** True when `mount` output shows /vendor mounted read-only. */
 export function vendorIsRo(mountOut: string): boolean {
   const opts = vendorOptions(mountOut);
-  return opts === null || /(?:^|,)ro(?:,|$)/.test(opts.trim());
+  return opts !== null && /(?:^|,)ro(?:,|$)/.test(opts.trim());
 }
 
 async function remount(dev: Device, how: "rw" | "ro"): Promise<void> {
@@ -137,13 +146,16 @@ export async function pushVendorFiles(
   if (fw.installLayout !== "vendor_flat" || !cfg) throw new Error(`${fw.platform} does not use the flat /vendor layout`);
   if (!fw.n3Adb) throw new Error(`${fw.platform} has no dji_services command channel configured (n3_adb)`);
   const existing = opts.existing === true;
-  for (const f of files) { if (existing) vendorExistingPath(f.dest); else flatVendorPath(f.dest); }
+  for (const f of files) {
+    if (existing) vendorExistingPath(f.dest); else flatVendorPath(f.dest);
+    if (f.mode !== undefined) checkMode(f.mode);
+  }
   if (!files.length) return;
 
   log("remounting /vendor read-write…");
-  await remount(dev, "rw");
   let failed: unknown;
   try {
+    await remount(dev, "rw");
     for (const f of files) {
       const { stage, tmp } = uniqueStagePaths(cfg.stage_dir, f.dest, existing);
       const mode = f.mode ?? "0644";
@@ -168,8 +180,12 @@ export async function pushVendorFiles(
   try {
     await remount(dev, "ro");
   } catch (e) {
-    if (!failed) throw e;
-    log(`warning: /vendor remount read-only failed: ${e instanceof Error ? e.message : String(e)}`);
+    if (failed) throw failed;
+    // All files are pushed and read back verified; a failed read-only remount leaves
+    // them intact. On the N3 the gps HAL holds a write handle on the patched
+    // gps.default.so, so /vendor stays rw until the next power-cycle; warn, do not
+    // fail the install over it (the goggles boot with /vendor ro again).
+    log(`warning: /vendor stays read-write: ${(e as Error).message}; power-cycle the goggles to mount it read-only again`);
   }
   if (failed) throw failed;
   log(`/vendor installed ${files.length} flat file(s), verified, read-only again`);
@@ -189,9 +205,9 @@ export async function removeVendorFiles(
   for (const d of dests) vendorExistingPath(d);
   if (!dests.length) return;
   log("remounting /vendor read-write…");
-  await remount(dev, "rw");
   let failed: unknown;
   try {
+    await remount(dev, "rw");
     for (const dest of dests) {
       log(`dji_services: removing ${dest}`);
       const rcmd = `rm -f ${shq(dest)} && sync`;
@@ -207,8 +223,9 @@ export async function removeVendorFiles(
   try {
     await remount(dev, "ro");
   } catch (e) {
-    if (!failed) throw e;
-    log(`warning: /vendor remount read-only failed: ${e instanceof Error ? e.message : String(e)}`);
+    if (failed) throw failed;
+    // same as pushVendorFiles: the removals are verified gone; rw until a power-cycle
+    log(`warning: /vendor stays read-write: ${(e as Error).message}; power-cycle the goggles to mount it read-only again`);
   }
   if (failed) throw failed;
   log(`/vendor removed ${dests.length} file(s), read-only again`);

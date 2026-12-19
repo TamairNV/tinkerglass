@@ -64,6 +64,8 @@ Newest first.
 - The Home header shows the build version first (`v0.5.0-dev-f4b441e  ·  Up 17m  ·  Data 10% used`).
 - `tg_ui`'s header status may use the space a short title leaves free, not only half the pane width,
   so the storage text is no longer cut off.
+- A rail tab with a status dot draws the dot at the tab's right edge, after the value, not before
+  it; the value sits 4 px lower, nearer the label's baseline.
 
 ### core.settings 1.5.0
 

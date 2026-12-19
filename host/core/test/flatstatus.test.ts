@@ -28,7 +28,10 @@ function fakeDevice(patched = true, running = false, disabled = false) {
   const files = new Map<string, Uint8Array>();
   files.set("/data/tinkerglass/current/flat.index", new TextEncoder().encode(INDEX));
   files.set("/vendor/lib64/gps.default.so", new TextEncoder().encode(patched ? "PATCHED-GPS" : "STOCK-GPS"));
-  if (running) files.set("/data/local/tmp/tg/ui.pid", new TextEncoder().encode("77\n"));
+  if (running) {
+    files.set("/data/local/tmp/tg/ui.pid", new TextEncoder().encode("77\n"));
+    files.set("/data/local/tmp/tg/launch.lock", new Uint8Array());
+  }
   if (running) files.set("/data/tinkerglass/run/health", new TextEncoder().encode("pid=77 loaded=2 expected=2 frames=9 t=3\n"));
   const pids = new Set<number>(running ? [77] : []);
   const dev: Device = {
@@ -37,6 +40,8 @@ function fakeDevice(patched = true, running = false, disabled = false) {
       const cat = /^cat '([^']+)' 2>\/dev\/null$/.exec(cmd);
       if (cat) { const d = files.get(cat[1]); return { out: d ? new TextDecoder().decode(d) : "", code: d ? 0 : 1 }; }
       if (cmd === "cat '/data/tinkerglass/run/crash' 2>/dev/null") return { out: "", code: 1 };
+      if (cmd === "getprop init.svc.dji_glasses") return { out: "running\n", code: 0 };
+      if (cmd === "mount") return { out: "/dev/block/by-name/vendor /vendor ext4 ro,seclabel 0 0\n", code: 0 };
       const ex = /^test -e '([^']+)'$/.exec(cmd);
       if (ex) { const p = ex[1] === "/data/local/tmp/tg/DISABLED" ? disabled : files.has(ex[1]); return { out: "", code: p ? 0 : 1 }; }
       const pd = /^test -d \/proc\/(\d+)$/.exec(cmd);
@@ -76,6 +81,8 @@ test("flatTgdStatus builds tgd-shaped status from flat.index, health and gps che
   assert.equal(s!.session.running, true);
   assert.equal(s!.session.health, "ok");
   assert.match(s!.session.info!, /pid=77 loaded=2\/2 frames=9/);
+  assert.equal(s!.stock_ui, "running");
+  assert.equal(s!.vendor_ro, true);
   assert.deepEqual(s!.mods!.map((m) => [m.id, m.kind]), [["core.menu", "core"], ["analog", "mod"]]);
   // via AdbGoggles.status
   const s2 = await new AdbGoggles(dev).status();

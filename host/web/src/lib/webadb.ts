@@ -34,13 +34,19 @@ export async function grantedAdbDevice(expected?: USBDevice): Promise<AdbDaemonW
 export const HANDSHAKE_MS = 5000;
 
 class HandshakeTimeout extends Error {}
+/** Trying again by itself would not help: the user has to do something first. */
+class NeedsUser extends Error {}
+
+/** Goggles that just switched to ADB can drop the first connections (seen on the N3: a cancelled
+ *  transfer, a second CNXN answer on an open connection). */
+const CONNECT_TRIES = 5;
 
 async function claim(d: AdbDaemonWebUsbDevice): Promise<AdbDaemonWebUsbConnection> {
   try {
     return await d.connect();
   } catch (e) {
     if (e instanceof AdbDaemonWebUsbDevice.DeviceBusyError)
-      throw new Error("The goggles' ADB is in use by another program; close it, then Connect again:\n" +
+      throw new NeedsUser("The goggles' ADB is in use by another program; close it, then Connect again:\n" +
         "- an adb server: run adb kill-server (Android Studio and scrcpy start one)\n" +
         "- another tab or window with this app");
     throw e;
@@ -81,7 +87,7 @@ async function open(d: AdbDaemonWebUsbDevice): Promise<Adb> {
   } catch (e) {
     if (!(e instanceof HandshakeTimeout)) throw e;
     await d.raw.close().catch(() => {});
-    throw new Error("The goggles' ADB did not answer; unplug the goggles, plug them in again, then Connect");
+    throw new NeedsUser("The goggles' ADB did not answer; unplug the goggles, plug them in again, then Connect");
   }
 }
 
@@ -107,9 +113,19 @@ export class WebAdbDevice implements Device {
     let d = await grantedAdbDevice(expected);
     if (!d && pick && !expected) d = await manager().requestDevice({ filters });
     if (!d) throw new Error(expected ? "the connected goggles are not in ADB mode" : "no goggles in ADB mode");
-    const dev = new WebAdbDevice(await open(d), d.serial, d.raw, platformHint);
-    try { await connected(dev, platformHint); } catch (e) { await dev.close(); throw e; }
-    return dev;
+    for (let left = CONNECT_TRIES - 1; ; left--) {
+      try {
+        if (!d) throw new Error("the goggles left USB while connecting");
+        const dev = new WebAdbDevice(await open(d), d.serial, d.raw, platformHint);
+        try { await connected(dev, platformHint); } catch (e) { await dev.close(); throw e; }
+        return dev;
+      } catch (e) {
+        if (!left || e instanceof NeedsUser) throw e;
+        await d?.raw.close().catch(() => {});
+        await sleep(1000);
+        d = await grantedAdbDevice(expected ?? d?.raw);   // a new USBDevice after they re-enumerated
+      }
+    }
   }
 
   async sh(cmd: string): Promise<ShellResult> {

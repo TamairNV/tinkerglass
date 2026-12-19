@@ -31,7 +31,6 @@
 #define TG_SYM_CACHE_MAX 128
 #define TG_SYM_NAME_MAX  160
 #define TG_SYM_MAX_OBJS  192
-#define TG_SYM_MAX_SKIP  64
 #define TG_SYM_POOL_SZ   6144
 
 typedef struct {
@@ -67,14 +66,6 @@ static inline int tg_sym_in_loads(const struct dl_phdr_info *info, uintptr_t add
         if (hi >= lo && addr >= lo && addr < hi) return 1;
     }
     return 0;
-}
-
-static inline uintptr_t tg_sym_obj_base(const struct dl_phdr_info *info) {
-    for (unsigned i = 0; i < info->dlpi_phnum; i++) {
-        if (info->dlpi_phdr[i].p_type == PT_LOAD)
-            return (uintptr_t)info->dlpi_addr + (uintptr_t)info->dlpi_phdr[i].p_vaddr;
-    }
-    return (uintptr_t)info->dlpi_addr;
 }
 
 /* Bionic leaves PT_DYNAMIC pointers unrelocated while glibc relocates them in place; accept
@@ -186,8 +177,6 @@ typedef struct {
     int seen_self;
     const char *paths[TG_SYM_MAX_OBJS];
     int npaths;
-    uintptr_t skip_bases[TG_SYM_MAX_SKIP];
-    int nskip;
     char pool[TG_SYM_POOL_SZ];
     size_t used;
 } tg_sym_collect;
@@ -196,7 +185,6 @@ static inline int tg_sym_collect_cb(struct dl_phdr_info *info, size_t size, void
     (void)size;
     tg_sym_collect *c = (tg_sym_collect *)data;
     if (c->is_next && !c->seen_self) {
-        if (c->nskip < TG_SYM_MAX_SKIP) c->skip_bases[c->nskip++] = tg_sym_obj_base(info);
         if (tg_sym_in_loads(info, (uintptr_t)c->self)) c->seen_self = 1;
         return 0;
     }
@@ -211,10 +199,21 @@ static inline int tg_sym_collect_cb(struct dl_phdr_info *info, size_t size, void
     return 0;
 }
 
-static inline int tg_sym_in_skip(const uintptr_t *bases, int n, uintptr_t base) {
-    for (int i = 0; i < n; i++)
-        if (bases[i] == base) return 1;
-    return 0;
+/* A handle can resolve through dependencies. Check the actual definition
+ * against loader order, independent of the bounded list of candidate paths. */
+typedef struct {
+    const void *self, *result;
+    int seen_self;
+} tg_sym_order;
+
+static inline int tg_sym_order_cb(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    tg_sym_order *q = (tg_sym_order *)data;
+    if (!q->seen_self) {
+        q->seen_self = tg_sym_in_loads(info, (uintptr_t)q->self);
+        return 0;
+    }
+    return tg_sym_in_loads(info, (uintptr_t)q->result);
 }
 
 static inline void *tg_sym_noload(const char *name, const void *self_addr, int is_next) {
@@ -223,7 +222,6 @@ static inline void *tg_sym_noload(const char *name, const void *self_addr, int i
     c.is_next = is_next;
     c.seen_self = 0;
     c.npaths = 0;
-    c.nskip = 0;
     c.used = 0;
     dl_iterate_phdr(tg_sym_collect_cb, &c);
     for (int i = 0; i < c.npaths; i++) {
@@ -233,9 +231,8 @@ static inline void *tg_sym_noload(const char *name, const void *self_addr, int i
         dlclose(h);
         if (!p) continue;
         if (is_next) {
-            if (p == self_addr) continue;
-            Dl_info di;
-            if (dladdr(p, &di) && tg_sym_in_skip(c.skip_bases, c.nskip, (uintptr_t)di.dli_fbase)) continue;
+            tg_sym_order order = { self_addr, p, 0 };
+            if (!dl_iterate_phdr(tg_sym_order_cb, &order)) continue;
         }
         return p;
     }
@@ -324,7 +321,11 @@ static inline void *tg_sym_lookup(const char *name, const void *self_addr, int i
     if (!is_next) {
         p = dlsym(RTLD_DEFAULT, name);
     } else {
-        p = dlsym(RTLD_NEXT, name);
+        /* RTLD_NEXT is relative to the caller, which may differ from self. */
+        Dl_info caller, self;
+        if (!self_addr || (dladdr(&tg_sym_state, &caller) && dladdr(self_addr, &self) &&
+                           caller.dli_fbase == self.dli_fbase))
+            p = dlsym(RTLD_NEXT, name);
         if (self_addr && p == self_addr) p = NULL;
     }
 

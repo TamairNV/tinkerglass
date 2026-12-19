@@ -7,7 +7,10 @@
 S=/data/local/tmp/tg
 LOG=$S/boot.log
 log() { echo "[boot $(date +%T)] $1" >> $LOG 2>/dev/null; }
+LOG_MAX=65536       # /data is flash: the boot log must not grow without bound
+size() { n=$(wc -c 2>/dev/null < $1); echo ${n:-0}; }
 mkdir -p $S 2>/dev/null
+[ ! -f $LOG ] || [ $(size $LOG) -le $LOG_MAX ] || { tail -n 200 $LOG > $LOG.tmp && mv -f $LOG.tmp $LOG; }
 log "start ctx=$(cat /proc/self/attr/current 2>/dev/null)"
 [ "$(cat /sys/devices/platform/soc/soc:bootmode/bootmode 2>/dev/null)" = "1" ] && { log "charger mode, skip"; exit 0; }
 [ -f $S/DISABLED ] && { log "DISABLED, stay stock"; exit 0; }
@@ -15,15 +18,21 @@ log "start ctx=$(cat /proc/self/attr/current 2>/dev/null)"
 # One launcher at a time. The blackbox RCE executes each command twice (DUML retransmit)
 # and service retries can resend it; without this lock two launchers wait for the stock
 # UI together and both start dji_glasses.
+# The lock and ui.pid name the boot they were taken in: after a power cut their pids may be
+# other programs' by now, and the host uses the lock as proof that a launcher is running.
 LOCK=$S/launch.lock
+BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+own_lock() { echo "$BOOT_ID" > "$LOCK/boot"; echo $$ > "$LOCK/pid"; }
 take_lock() {
     mkdir -p $S 2>/dev/null
-    if mkdir "$LOCK" 2>/dev/null; then echo $$ > "$LOCK/pid"; return 0; fi
+    was=$(cat "$LOCK/boot" 2>/dev/null)
+    if [ -n "$was" ] && [ "$was" != "$BOOT_ID" ]; then rm -rf "$LOCK"; rm -f $S/ui.pid; fi
+    if mkdir "$LOCK" 2>/dev/null; then own_lock; return 0; fi
     lp=$(cat "$LOCK/pid" 2>/dev/null)
     if [ -z "$lp" ]; then sleep 1; lp=$(cat "$LOCK/pid" 2>/dev/null); fi
     if [ -n "$lp" ] && kill -0 "$lp" 2>/dev/null; then return 1; fi
     rm -rf "$LOCK" 2>/dev/null
-    if mkdir "$LOCK" 2>/dev/null; then echo $$ > "$LOCK/pid"; return 0; fi
+    if mkdir "$LOCK" 2>/dev/null; then own_lock; return 0; fi
     return 1
 }
 take_lock || { log "another launcher holds $LOCK, exit"; exit 0; }
@@ -31,6 +40,8 @@ trap 'rm -rf "$LOCK" 2>/dev/null' 0
 
 INDEX=/data/tinkerglass/current/flat.index
 [ -f "$INDEX" ] || { log "no flat.index, stay stock"; exit 0; }
+# ui.pid outlives a restart of the goggles, and the stock UI often gets the same pid then
+[ "$(cat $S/ui.boot 2>/dev/null)" = "$BOOT_ID" ] || rm -f $S/ui.pid
 if [ -f $S/ui.pid ] && kill -0 "$(cat $S/ui.pid 2>/dev/null)" 2>/dev/null; then
     log "modded UI already running (pid $(cat $S/ui.pid))"
     exit 0
@@ -46,6 +57,27 @@ sleep 3
 
 P=""
 N=0
+# The UI's console apps are double-forked and survive its death; an orphaned one keeps its popup
+# surface and the next session inherits it frozen. Kill everything running from the flat /vendor/tg_*
+# files (tg-usbd and tgd outlive sessions), SIGTERM with a short bound, then SIGKILL for survivors.
+reap_console_apps() {
+    pids=""
+    # one ls for all of them: a readlink for each process took about 5 s on the goggles
+    for p in $(ls -l /proc/[0-9]*/exe 2>/dev/null | sed -n 's|^.* /proc/\([0-9]*\)/exe -> /vendor/\(tg_[^ ]*\).*$|\1:\2|p'); do
+        case "${p#*:}" in tg_tg_usbd|tg_tgd) continue ;; esac
+        kill ${p%%:*} 2>/dev/null
+        pids="$pids ${p%%:*}"
+        log "reaped ${p#*:} (${p%%:*})"
+    done
+    [ -z "$pids" ] && return 0
+    sleep 1
+    for pid in $pids; do
+        kill -0 $pid 2>/dev/null || continue
+        kill -9 $pid 2>/dev/null
+        log "pid $pid ignored SIGTERM; killed it"
+    done
+    return 0
+}
 while read -r tag dest src; do
     case "$tag" in
         preload)
@@ -67,6 +99,7 @@ for i in 1 2 3 4; do pidof dji_glasses >/dev/null || break; pkill -9 -x dji_glas
 LD_PRELOAD="$P" TG_EXPECT=$N TG_CURRENT_DIR=/data/tinkerglass/current \
     /system/bin/dji_glasses -g -f > $S/ui.log 2>&1 < /dev/null &
 UI=$!
+echo "$BOOT_ID" > $S/ui.boot
 echo $UI > $S/ui.pid
 log "modded UI pid=$UI"
 while kill -0 $UI 2>/dev/null; do
@@ -83,6 +116,7 @@ done
 wait $UI 2>/dev/null
 log "modded UI exited rc=$?"
 rm -f $S/ui.pid
+reap_console_apps
 sleep 3
 if ! pidof dji_glasses >/dev/null; then
     log "no UI running, restoring stock"

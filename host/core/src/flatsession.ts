@@ -5,7 +5,7 @@ import type { FirmwareInfo } from "./contract.ts";
 import { md5Hex } from "./gpshook.ts";
 import type { TgdStatus } from "./tgd.ts";
 import { shq, type Device } from "./device.ts";
-import type { ServiceRunner } from "./vendorpush.ts";
+import { vendorIsRo, type ServiceRunner } from "./vendorpush.ts";
 
 export const FLAT_STATE_DIR = "/data/local/tmp/tg";
 
@@ -20,6 +20,8 @@ export interface FlatSessionStatus {
 }
 
 const HEALTH_PATH = "/data/tinkerglass/run/health";
+const LAUNCHER_END_MS = 30000;
+const STOP_MS = 45000;             // with analog running the UI and its programs took 15 s to end
 
 export interface FlatSessionOpts {
   timeoutMs?: number;
@@ -34,11 +36,38 @@ function numField(line: string, key: string): number | null {
   return m ? Number.parseInt(m[1], 10) : null;
 }
 
+const LOCK = `${FLAT_STATE_DIR}/launch.lock`;
+async function hasPath(dev: Device, path: string): Promise<boolean> {
+  return (await dev.sh(`test -e ${shq(path)}`)).code === 0;
+}
+
+/** The launcher's lock is from before the last power-on: what it and ui.pid say is over. A launcher
+ *  from before the lock named its boot says nothing here. */
+async function lockIsStale(dev: Device): Promise<boolean> {
+  const then = (await dev.sh(`cat ${shq(`${LOCK}/boot`)} 2>/dev/null`)).out.trim();
+  if (!then) return false;
+  const now = (await dev.sh(`cat ${shq("/proc/sys/kernel/random/boot_id")} 2>/dev/null`)).out.trim();
+  return !!now && now !== then;
+}
+
+/** Wait until a launcher that is ending has put the stock UI back. Until then it holds its lock, and
+ *  a new launcher leaves without a word (measured on fw 0900: up to 10 s after the modded UI's end). */
+async function launcherEnded(dev: Device, pollMs: number, log: (s: string) => void): Promise<void> {
+  if (!(await hasPath(dev, LOCK)) || await lockIsStale(dev)) return;
+  log("waiting for the stock UI to be back…");
+  for (const end = Date.now() + LAUNCHER_END_MS; Date.now() <= end;) {
+    await defaultSleep(pollMs);
+    if (!(await hasPath(dev, LOCK))) return;
+  }
+  log("the last launcher still holds its lock; going on");
+}
+
 export async function flatSessionStatus(dev: Device): Promise<FlatSessionStatus> {
   const empty: FlatSessionStatus = { running: false, pid: null, loaded: null, expected: null, frames: null, healthy: false };
   const r = await dev.sh(`cat ${shq(`${FLAT_STATE_DIR}/ui.pid`)} 2>/dev/null`);
   const pid = Number.parseInt(r.out.trim(), 10);
-  if (!Number.isInteger(pid) || pid <= 0) return empty;
+  // a launcher holds its lock as long as its UI runs: after a restart ui.pid may be left without it
+  if (!Number.isInteger(pid) || pid <= 0 || !(await hasPath(dev, LOCK)) || await lockIsStale(dev)) return empty;
   let alive = (await dev.sh(`test -d /proc/${pid}`)).code === 0;
   if (!alive) {
     // Enforcing N3: the su shell cannot read /proc of dji_services processes, but the
@@ -73,6 +102,7 @@ export async function startFlatSession(
   const pollMs = opts.pollMs ?? 250;
   let st = await flatSessionStatus(dev);
   if (st.running && st.healthy) return st;
+  if (!st.running) await launcherEnded(dev, pollMs, log);
   log("starting the mods through /vendor/tg_boot.sh…");
   const cmd = `/system/bin/sh ${cfg.boot_script} </dev/null >/dev/null 2>&1 &`;
   await runService(cmd);
@@ -91,7 +121,7 @@ export async function startFlatSession(
 /** Stop the modded UI through the launcher's stop file and wait for its pid to disappear. */
 export async function stopFlatSession(dev: Device, opts: FlatSessionOpts = {}): Promise<boolean> {
   const log = opts.log ?? (() => {});
-  const timeoutMs = opts.timeoutMs ?? 15000;
+  const timeoutMs = opts.timeoutMs ?? STOP_MS;
   const pollMs = opts.pollMs ?? 250;
   if (!(await flatSessionStatus(dev)).running) return false;
   log("stopping the modded UI…");
@@ -104,6 +134,7 @@ export async function stopFlatSession(dev: Device, opts: FlatSessionOpts = {}): 
   }
   await dev.sh(`rm -f ${shq(`${FLAT_STATE_DIR}/stop`)}`).catch(() => undefined);
   if (!gone) throw new Error(`the modded UI did not stop within ${timeoutMs} ms`);
+  await launcherEnded(dev, pollMs, log);
   return true;
 }
 
@@ -154,6 +185,7 @@ export async function flatTgdStatus(dev: Device, fw: FirmwareInfo): Promise<TgdS
   try { gpsPatched = md5Hex(await dev.pull(cfg.gps_lib)) === cfg.gps_md5_patched.toLowerCase(); }
   catch { gpsPatched = false; }
   const disabled = (await dev.sh(`test -e ${shq(`${FLAT_STATE_DIR}/DISABLED`)}`)).code === 0;
+  const mounts = await dev.sh("mount");
   const crash = await dev.sh(`cat ${shq("/data/tinkerglass/run/crash")} 2>/dev/null`).catch(() => ({ out: "", code: 1 }));
   const lastCrash = crash.code === 0 && crash.out.trim() ? crash.out.trim().split("\n")[0] : null;
   return {
@@ -178,8 +210,8 @@ export async function flatTgdStatus(dev: Device, fw: FirmwareInfo): Promise<TgdS
       info: session.running ? `pid=${session.pid} loaded=${session.loaded}/${session.expected} frames=${session.frames} healthy=${session.healthy ? 1 : 0}` : null,
       health: session.healthy ? "ok" : null,
     },
-    stock_ui: "",
-    vendor_ro: null,
+    stock_ui: (await dev.sh("getprop init.svc.dji_glasses")).out.trim(),
+    vendor_ro: mounts.code === 0 && / \/vendor /.test(mounts.out) ? vendorIsRo(mounts.out) : null,
     ram: false,
     tree: null,
   };

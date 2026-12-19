@@ -16,7 +16,8 @@ const TMP = tmpDir("menu-launch-");
 const BIN = join(TMP, "launch");
 before(() => {
   execFileSync("cc", ["-O1", "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-format-truncation", "-Werror", "-std=gnu11", "-U_FORTIFY_SOURCE",
-    "-DTG_HOST", "-I", resolve(HERE, "../../../sdk"), "-o", BIN, resolve(HERE, "launch_driver.c"), "-ldl", "-lpthread"]);
+    "-DTG_HOST", "-I", resolve(HERE, "../../../sdk"), "-I", resolve(HERE, "../../../runtime/common"),
+    "-o", BIN, resolve(HERE, "launch_driver.c"), resolve(HERE, "../../../runtime/common/tgc.c"), "-ldl", "-lpthread"]);
 });
 after(() => rmSync(TMP, { recursive: true, force: true }));
 

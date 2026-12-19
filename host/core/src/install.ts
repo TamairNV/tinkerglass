@@ -11,7 +11,7 @@ import { fitsRamInstall, makePlan, type Plan, type Selection } from "./plan.ts";
 import { requireInstallable, requirePermissive } from "./selinux.ts";
 import { installFlat, readFlatSnapshot, rollbackFlat, sweepFlat, uninstallFlat } from "./flatinstall.ts";
 import type { ServiceRunner } from "./vendorpush.ts";
-import { flatTgdStatus, setFlatBootDisabled, setFlatBootOff, startFlatSession, stopFlatSession } from "./flatsession.ts";
+import { FLAT_STATE_DIR, flatTgdStatus, setFlatBootDisabled, setFlatBootOff, startFlatSession, stopFlatSession } from "./flatsession.ts";
 import { kv, sessionView, waitHealthy, type SessionProgress } from "./session.ts";
 
 export type Step = "check" | "prepare" | "upload" | "commit" | "start" | "health" | "finish";
@@ -410,7 +410,7 @@ export async function uninstall(dev: Device, purge: boolean, log: (s: string) =>
     if (!runService) throw new Error("flat /vendor uninstall needs the dji_services command runner");
     log(purge ? "removing the flat /vendor files, the boot hook and data…" : "removing the flat /vendor files and the boot hook (data is kept)…");
     const r = await uninstallFlat(dev, dev.firmware, runService, { log });
-    if (purge && dev.firmware.flat) await dev.sh(`rm -rf ${shq(dev.firmware.flat.data_current)}`);
+    if (purge) for (const dir of [device.paths.data_root, FLAT_STATE_DIR]) await shOk(dev, `rm -rf ${shq(dir)}`);
     log(`removed ${r.removed.length} flat file(s)${r.gpsRestored ? ", gps.default.so restored" : ""}; the stock UI is running`);
     return { left: null };
   }

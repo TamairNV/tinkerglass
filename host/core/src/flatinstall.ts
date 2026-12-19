@@ -11,7 +11,7 @@ import { flatIndexFiles, makeFlatPlan, type FlatPlan } from "./flat.ts";
 import { md5Hex, patchGpsHook } from "./gpshook.ts";
 import { makePlan, type Plan, type Selection } from "./plan.ts";
 import { pushVendorFiles, removeVendorFiles, validVendorMode, type ServiceRunner } from "./vendorpush.ts";
-import { flatSessionStatus, stopFlatSession } from "./flatsession.ts";
+import { FLAT_STATE_DIR, flatSessionStatus, stopFlatSession } from "./flatsession.ts";
 
 type Log = (s: string) => void;
 
@@ -253,5 +253,7 @@ export async function uninstallFlat(
   await removeVendorFiles(dev, fw, removed, runService, log);
   // the UI's own files: this shell may not remove its sockets, the UI's domain may
   await runService(`rm -rf ${shq(device.paths.run)}`);
+  // no uninstalled files must leave the next boot or install disabled
+  await shOk(dev, `rm -rf ${[`${FLAT_STATE_DIR}/launch.lock`, `${FLAT_STATE_DIR}/DISABLED`, `${FLAT_STATE_DIR}/BOOT_OFF`, `${FLAT_STATE_DIR}/ui.pid`, `${FLAT_STATE_DIR}/ui.boot`, `${FLAT_STATE_DIR}/stop`].map(shq).join(" ")}`);
   return { removed, gpsRestored };
 }

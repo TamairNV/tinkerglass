@@ -225,6 +225,20 @@ test("flat boot/session control functions use the flat backend", async () => {
   await assert.rejects(() => setBootMode(dev, "on"), /x/).catch(() => undefined);
 });
 
+test("reloadSession on flat firmware stops the running launcher session and starts a new one", async () => {
+  const fw = firmwareInfo("01.00.0900", "zv300");
+  const { dev, runService } = fakeDevice();
+  dev.firmware = fw;
+  dev.permissive = false;
+  const svc = () => dev.commands.filter((c) => c.startsWith("SVC ")).length;
+  await startFlatSession(dev, fw, runService, { pollMs: 1, timeoutMs: 200 });
+  const n = svc();
+  const r = await reloadSession(dev, { log: () => {}, runService, healthTimeoutMs: 500 });
+  assert.equal(r.ok, true);
+  assert.ok(dev.commands.some((c) => c.startsWith("touch '/data/local/tmp/tg/stop'")), "the running UI was stopped first");
+  assert.equal(svc(), n + 1, "a fresh session was launched");
+});
+
 test("enterUsbMode/maybeEnterUsbMode keep ADB on flat firmware and reloadSession restarts the flat UI", async () => {
   const fw = firmwareInfo("01.00.0900", "zv300");
   const { dev, runService } = fakeDevice();

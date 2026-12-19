@@ -591,7 +591,14 @@ export async function startSession(dev: Device, o: SessionOpts): Promise<Session
  * does: no stock UI in between, so no settle wait for it), anything else starts a session.
  * Waits for health like a start. */
 export async function reloadSession(dev: Device, o: SessionOpts): Promise<SessionResult> {
-  if (dev.firmware?.installLayout === "vendor_flat") return startSession(dev, o);
+  if (dev.firmware?.installLayout === "vendor_flat") {
+    // flat layout: no tgd reload request; stop the launcher session and start a fresh one
+    requireInstallable(dev);
+    if (!o.runService) throw new Error("reloading a flat /vendor session needs the dji_services command runner");
+    await stopFlatSession(dev, { log: o.log }).catch(() => false);
+    const st = await startFlatSession(dev, dev.firmware, o.runService, { log: o.log, timeoutMs: o.healthTimeoutMs ?? 20000 });
+    return { ok: st.running, status: null };
+  }
   const s = await status(dev);
   const ui = sessionView(s).ui;
   if (!s?.session.running || !ui) return startSession(dev, o);

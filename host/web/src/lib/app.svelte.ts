@@ -1071,7 +1071,6 @@ class App {
     try {
       await setSafeMode(dev, on);
       if (!on) await this.watched("restart", "Starting the mods", () => startSession(dev, { ...this.session(), runService: flat.runService }));
-      else if (this.fw?.installLayout === "vendor_flat") { if (this.status) this.status = { ...this.status, disabled: true }; }
       else this.status = await new AdbGoggles(dev).status();
     } finally { await flat.close(); }
   }));

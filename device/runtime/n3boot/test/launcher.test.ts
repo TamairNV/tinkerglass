@@ -23,7 +23,9 @@ const FW = firmwareInfo("01.00.0900", "zv300");
 const PAYLOAD = bootTriggerPayload(FW.flat!);
 
 /** `ui`: what the modded UI does: report healthy and stay, stay without a report, or end at once. */
-function goggles(name: string, ui: "healthy" | "silent" | "crash" | "init" | "noisy") {
+/** `slowLock`: a pause after a launcher first reads the lock's boot, which opens the window where two
+ *  launchers judge the same old lock */
+function goggles(name: string, ui: "healthy" | "silent" | "crash" | "init" | "noisy", slowLock = false) {
   const root = join(TMP, name), bin = join(root, "bin"), state = join(root, "tg"), data = join(root, "data");
   const cache = join(root, "cache/upgrade_test"), tag = join(cache, device.files.cache_tag), block = join(cache, device.files.cache_block);
   for (const d of [bin, state, join(data, "current"), join(data, "run")]) mkdirSync(d, { recursive: true });
@@ -55,7 +57,8 @@ function goggles(name: string, ui: "healthy" | "silent" | "crash" | "init" | "no
     .replaceAll("HEALTH_S + 10", "HEALTH_S + 1").replace("t % 60", "t % 1").replace(/\bsleep 3\b/g, "sleep 0.1").replace(/\bsleep 0\.5\b/g, "sleep 0.05")
     .replaceAll("/data/local/tmp/tg", state).replaceAll("/data/tinkerglass", data).replaceAll("/cache/upgrade_test", cache)
     .replaceAll("/system/bin/dji_glasses", join(bin, "ui")).replaceAll("/vendor/tg_tgd", join(bin, "tgd"))
-    .replaceAll("/sys/devices/platform/soc/soc:bootmode/bootmode", join(root, "bootmode")));
+    .replaceAll("/sys/devices/platform/soc/soc:bootmode/bootmode", join(root, "bootmode"))
+    .replace(/^(\s*was=\$\(cat "\$LOCK\/boot" 2>\/dev\/null\))$/m, slowLock ? "$1; sleep 0.3" : "$1"));
   // an unrelated library in LD_PRELOAD would make every program of the stand-in UI complain
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
   const file = (n: string) => existsSync(join(state, n)) ? readFileSync(join(state, n), "utf8").trim() : null;
@@ -164,6 +167,22 @@ test("a lock and a pid from before the last power-on are not believed, even when
   g.set("stop");
   await ended;
   assert.ok(!existsSync(join(g.state, "launch.lock")));
+});
+
+test("launchers that find the same old lock together start one UI between them", async () => {
+  const g = goggles("old-lock-race", "healthy", true);
+  assert.match(readFileSync(join(g.root, "boot.sh"), "utf8"), /sleep 0\.3/, "the pause is in");
+  mkdirSync(join(g.state, "launch.lock"));
+  g.set("launch.lock/boot", "another boot\n"); g.set("launch.lock/pid", "1\n");
+  // as the RCE's retransmits and service retries do: the same start several times at once
+  const ended = Array.from({ length: 6 }, () => g.start("start"));
+  await until("the UI", () => g.starts() >= 1);
+  await new Promise((r) => setTimeout(r, 2500));
+  assert.equal(g.starts(), 1, "one UI");
+  assert.equal(g.file("launch.lock/boot"), readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim());
+  g.set("stop");
+  await Promise.all(ended);
+  assert.ok(!existsSync(join(g.state, "launch.lock")), "the launcher that took it lets it go");
 });
 
 test("a changed firmware turns start at power-on off; a host can still start the mods", async () => {

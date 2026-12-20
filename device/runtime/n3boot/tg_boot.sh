@@ -219,19 +219,33 @@ fi
 LOCK=$S/launch.lock
 BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 own_lock() { echo "$BOOT_ID" > "$LOCK/boot"; echo $$ > "$LOCK/pid"; }
-take_lock() {
+# Taking over a lock that is over (an earlier boot's, a dead launcher's) is done by one launcher at a
+# time, and the lock is looked at again inside: otherwise a second launcher that saw the same old lock
+# removes the new one the first just took, and both start the UI. flock on fd 8 as for the session
+# lock below (mksh keeps what exec opened from commands); without flock, as before.
+guard_on() { command -v flock >/dev/null 2>&1 && exec 7> $S/launch.guard && flock -x 8 8>&7; }
+take_over() {
     was=$(cat "$LOCK/boot" 2>/dev/null)
-    if [ -n "$was" ] && [ "$was" != "$BOOT_ID" ]; then rm -rf "$LOCK" $S/ui.pid 2>/dev/null; fi
+    if [ -n "$was" ] && [ "$was" != "$BOOT_ID" ]; then
+        rm -rf "$LOCK" $S/ui.pid 2>/dev/null
+    else
+        lp=$(cat "$LOCK/pid" 2>/dev/null)
+        if [ -z "$lp" ]; then sleep 1; lp=$(cat "$LOCK/pid" 2>/dev/null); fi
+        if [ -n "$lp" ] && kill -0 "$lp" 2>/dev/null; then return 1; fi
+        rm -rf "$LOCK" 2>/dev/null
+    fi
+    mkdir "$LOCK" 2>/dev/null && own_lock
+}
+take_lock() {
     if mkdir "$LOCK" 2>/dev/null; then own_lock; return 0; fi
-    lp=$(cat "$LOCK/pid" 2>/dev/null)
-    if [ -z "$lp" ]; then sleep 1; lp=$(cat "$LOCK/pid" 2>/dev/null); fi
-    if [ -n "$lp" ] && kill -0 "$lp" 2>/dev/null; then return 1; fi
-    rm -rf "$LOCK" 2>/dev/null
-    if mkdir "$LOCK" 2>/dev/null; then own_lock; return 0; fi
-    return 1
+    guard_on || log "no launch guard (flock): taking over an old lock unguarded"
+    take_over; took=$?
+    exec 7>&- 2>/dev/null
+    return $took
 }
 take_lock || { log "another launcher holds $LOCK, exit"; exit 0; }
-trap 'rm -rf "$LOCK" 2>/dev/null' 0
+# only our own lock: one taken over by another launcher is theirs
+trap '[ "$(cat "$LOCK/pid" 2>/dev/null)" != $$ ] || rm -rf "$LOCK" 2>/dev/null' 0
 
 [ -f "$INDEX" ] || { log "no flat.index, stay stock"; exit 0; }
 # ui.pid outlives a restart of the goggles, and the stock UI often gets the same pid then

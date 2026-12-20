@@ -33,8 +33,9 @@
   let snapshotLoading = $state(true);
   let snapshotError = $state("");
   const installed = $derived(snapshot?.mods ?? []);
+  // tried from RAM only: not offered where the goggles cannot install there (N3)
   const locals = $derived(
-    localMods.map(({ id, directory }) => ({
+    (app.can.ramInstall ? localMods : []).map(({ id, directory }) => ({
       id,
       directory,
       manifest: app.bundle?.meta.mods.find((mod) => mod.manifest.id === id)

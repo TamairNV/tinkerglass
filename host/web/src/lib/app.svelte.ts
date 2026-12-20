@@ -710,6 +710,9 @@ class App {
     if (new Set(localIds).size !== localIds.length || localIds.some((id) => !localModIds.includes(id)))
       throw new Error("local mods are only available from the local development server");
     await this.ensureGoggles();
+    // a local checkout is tried until restart, from RAM: the flat backend has no such install
+    if (localIds.length && !this.can.ramInstall)
+      throw new Error("local checkouts run from RAM until restart, which these goggles do not support: build a bundle with ./tg dev build and install it");
     const goggles = this.g, link = this.link, dev = this.dev;
     if (!goggles) throw new Error("goggles disconnected");
     const snapshot = await this.previewSnapshot(goggles, link, dev);
@@ -956,9 +959,14 @@ class App {
     return async () => {
       await cur?.close().catch(() => {});
       cur = null;
+      const attempt = WebAdbDevice.connect(false, expected, this.fw?.platform);
       const c = await Promise.race([
-        WebAdbDevice.connect(false, expected, this.fw?.platform),
-        sleep(10_000).then((): never => { throw new Error("no answer within 10 s"); }),
+        attempt,
+        sleep(10_000).then((): never => {
+          // its retries may still connect: nobody would use or close that connection
+          attempt.then((late) => late.close().catch(() => {}), () => {});
+          throw new Error("no answer within 10 s");
+        }),
       ]);
       cur = c;
       this.log("ADB reconnected");

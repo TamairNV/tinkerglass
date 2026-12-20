@@ -241,6 +241,11 @@ test("automatic updates select compatible non-yanked variants", async () => {
         assert.equal((await downloadProxiedMod("https://proxy.example", source, "v1.0.0",
           { ...options, modId, compatibility: { ...options.compatibility, firmware } })).digest, digest);
     await assert.rejects(downloadProxiedMod("https://proxy.example", source, "v1.0.0", { allowUntrusted: true }), /multiple mod variants/);
+    // the other model's archive is yanked: the one left is the Goggles 3's, not one for N3 goggles
+    variants = [compatible, { ...compatible, sha256: "2".repeat(64), yanked: "broken", manifest: { ...meta.manifest, platforms: { zv300: "1.0.900" } } }];
+    for (const modId of ["alpha", undefined])
+      await assert.rejects(downloadProxiedMod("https://proxy.example", source, "v1.0.0",
+        { ...options, modId, compatibility: { platform: "zv300", firmware: null, sdk: device.sdk } }), /no compatible|multiple mod variants/);
     variants = [{ ...compatible, sha256: newerDigest }, compatible];
     assert.equal((await downloadProxiedMod("https://proxy.example", source, "v1.0.0", options)).digest, digest);
     await assert.rejects(downloadProxiedMod("https://proxy.example", source, "v1.0.0",

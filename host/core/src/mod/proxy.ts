@@ -284,7 +284,7 @@ export async function downloadProxiedMod(proxy: string, input: ModSource, tag?: 
   };
   // a release has an archive for each goggles model: take the connected goggles', also when their firmware is unknown
   const forPlatform = (list: typeof candidates) => {
-    if (list.length < 2 || !options.compatibility) return list;
+    if (!options.compatibility) return list;   // also with one left: it may be for other goggles
     const { platform } = options.compatibility;
     return list.filter((candidate) => supportsPlatform(manifestOf(candidate), platform));
   };
@@ -357,6 +357,7 @@ export async function downloadProxiedMod(proxy: string, input: ModSource, tag?: 
     if (manifest.id !== selected.id) throw new Error("mod proxy returned a different mod ID");
     if (!options.sha256 && options.compatibility &&
         (manifest.schema !== 3 || !satisfies(options.compatibility.sdk, manifest.sdk) ||
+          !supportsPlatform(manifest, options.compatibility.platform) ||
           options.compatibility.firmware !== null &&
           !supportsFirmware(manifest, options.compatibility.platform, options.compatibility.firmware)))
       throw new Error("mod proxy returned an incompatible variant");

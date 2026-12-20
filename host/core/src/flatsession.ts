@@ -3,7 +3,7 @@
 // pid from /data/local/tmp/tg/ui.pid and stops it with /data/local/tmp/tg/stop.
 import { BUILD_ID_SH, device, devPath, type FirmwareInfo, type FlatInstallConfig } from "./contract.ts";
 import type { TgdStatus } from "./tgd.ts";
-import { shOk, shq, type Device } from "./device.ts";
+import { retrying, shOk, shq, type Device } from "./device.ts";
 import { vendorIsRo, type ServiceRunner } from "./vendorpush.ts";
 
 export const FLAT_STATE_DIR = "/data/local/tmp/tg";
@@ -21,6 +21,11 @@ export interface FlatSessionStatus {
 const HEALTH_PATH = "/data/tinkerglass/run/health";
 const LAUNCHER_END_MS = 30000;
 const STOP_MS = 45000;             // with analog running the UI and its programs took 15 s to end
+/** The health check (docs/safety.md): the same UI still runs this long after it started, all modules
+ *  loaded. A field so that tests can shorten it (like session.ts's watchTiming). */
+export const flatTiming = { healthMs: device.limits.health_check_s * 1000 };
+/** the launcher waits up to 60 s for the stock UI, then the health check */
+export const FLAT_START_MS = 90_000;
 
 /** The firmware an install was made on (BUILD_ID_SH). */
 export const BUILD_FILE = devPath("state", device.files.build);
@@ -30,6 +35,8 @@ export interface FlatSessionOpts {
   timeoutMs?: number;
   pollMs?: number;
   log?: (s: string) => void;
+  /** stop: also wait for a launcher without a UI, and fail if its lock stays: our programs may still run (before files change) */
+  quiesce?: boolean;
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -51,13 +58,15 @@ async function lockIsStale(dev: Device): Promise<boolean> {
 
 /** Wait until a launcher that is ending has put the stock UI back. Until then it holds its lock, and
  *  a new launcher leaves without a word (measured on fw 0900: up to 10 s after the modded UI's end). */
-async function launcherEnded(dev: Device, pollMs: number, log: (s: string) => void): Promise<void> {
+async function launcherEnded(dev: Device, pollMs: number, log: (s: string) => void, required = false): Promise<void> {
   if (!(await exists(dev, "launch.lock")) || await lockIsStale(dev)) return;
   log("waiting for the stock UI to be back…");
   for (const end = Date.now() + LAUNCHER_END_MS; Date.now() <= end;) {
     await defaultSleep(pollMs);
     if (!(await exists(dev, "launch.lock"))) return;
   }
+  // it reaps the UI's programs before it lets go: until then they may run from our files
+  if (required) throw new Error(`a launcher still holds ${LOCK} after ${LAUNCHER_END_MS / 1000} s, so programs of ours may still run: try again, or restart the goggles`);
   log("the last launcher still holds its lock; going on");
 }
 
@@ -97,8 +106,9 @@ export async function startFlatSession(
   const cfg = fw.flat;
   if (fw.installLayout !== "vendor_flat" || !cfg) throw new Error(`${fw.platform} does not use the flat /vendor layout`);
   const log = opts.log ?? (() => {});
-  const timeoutMs = opts.timeoutMs ?? 20000;
+  const timeoutMs = opts.timeoutMs ?? FLAT_START_MS;
   const pollMs = opts.pollMs ?? 250;
+  const healthMs = flatTiming.healthMs;
   let st = await flatSessionStatus(dev);
   if (st.running && st.healthy) return st;
   await refuseKilled(dev);
@@ -106,16 +116,27 @@ export async function startFlatSession(
   log("starting the mods through /vendor/tg_boot.sh…");
   const cmd = `/system/bin/sh ${cfg.boot_script} start </dev/null >/dev/null 2>&1 &`;
   await runService(cmd);
-  const deadline = Date.now() + timeoutMs;
+  const deadline = Date.now() + timeoutMs, see = `see ${FLAT_STATE_DIR}/boot.log, ui.log and ${HEALTH_PATH}`;
+  // The loader's first report is not the health check: the same UI must still run, healthy, after
+  // the check's interval. Only then may an install drop the version it replaced.
+  let seen = null as { pid: number; at: number } | null, told = false;
   while (Date.now() <= deadline) {
     await defaultSleep(pollMs);
-    st = await flatSessionStatus(dev);
-    if (st.running && st.healthy) {
-      log(`modded UI running (pid ${st.pid}, ${st.loaded}/${st.expected} modules, ${st.frames} frames)`);
-      return st;
+    st = await retrying(dev, () => flatSessionStatus(dev), 4, log);
+    if (!st.running || st.pid === null) {
+      if (seen) throw new Error(`the modded UI (pid ${seen.pid}) ended before its ${healthMs / 1000} s health check (${see})`);
+      continue;
     }
+    if (!seen || seen.pid !== st.pid) { seen = { pid: st.pid, at: Date.now() }; told = false; }
+    const since = seen.at;
+    if (!st.healthy) continue;
+    if (!told) {
+      told = true;
+      log(`modded UI running (pid ${st.pid}, ${st.loaded}/${st.expected} modules, ${st.frames} frames)${healthMs ? `; the full check follows at ${healthMs / 1000} s` : ""}`);
+    }
+    if (Date.now() - since >= healthMs) return st;
   }
-  throw new Error(`the flat session did not become healthy within ${timeoutMs} ms (see ${FLAT_STATE_DIR}/boot.log, ui.log and ${HEALTH_PATH})`);
+  throw new Error(`the flat session did not become healthy within ${timeoutMs} ms (${see})`);
 }
 
 /** Stop the modded UI through the launcher's stop file and wait for its pid to disappear. */
@@ -123,18 +144,27 @@ export async function stopFlatSession(dev: Device, opts: FlatSessionOpts = {}): 
   const log = opts.log ?? (() => {});
   const timeoutMs = opts.timeoutMs ?? STOP_MS;
   const pollMs = opts.pollMs ?? 250;
-  if (!(await flatSessionStatus(dev)).running) return false;
+  // stopping the UI may re-enumerate USB (device.ts): every read retries
+  const status = () => retrying(dev, () => flatSessionStatus(dev), 4, log);
+  if (!(await status()).running) {
+    // no UI, but a launcher may still be reaping its programs, or starting one
+    if (opts.quiesce) await launcherEnded(dev, pollMs, log, true);
+    return false;
+  }
   log("stopping the modded UI…");
   await dev.sh(`touch ${shq(`${FLAT_STATE_DIR}/stop`)}`);
   const deadline = Date.now() + timeoutMs;
   let gone = false;
-  while (Date.now() <= deadline) {
-    await defaultSleep(pollMs);
-    if (!(await flatSessionStatus(dev)).running) { gone = true; break; }
+  try {
+    while (Date.now() <= deadline) {
+      await defaultSleep(pollMs);
+      if (!(await status()).running) { gone = true; break; }
+    }
+  } finally {
+    await dev.sh(`rm -f ${shq(`${FLAT_STATE_DIR}/stop`)}`).catch(() => undefined);
   }
-  await dev.sh(`rm -f ${shq(`${FLAT_STATE_DIR}/stop`)}`).catch(() => undefined);
   if (!gone) throw new Error(`the modded UI did not stop within ${timeoutMs} ms`);
-  await launcherEnded(dev, pollMs, log);
+  await launcherEnded(dev, pollMs, log, opts.quiesce === true);
   return true;
 }
 
@@ -197,8 +227,14 @@ export async function armFlatTrigger(dev: Device, fw: FirmwareInfo, runService: 
 }
 export async function disarmFlatTrigger(dev: Device, fw: FirmwareInfo, runService: ServiceRunner, log: (s: string) => void = () => {}): Promise<void> {
   const res = await callTrigger(dev, fw, runService, "disarm");
-  if (res === "ok" || res === null) { log("boot trigger removed"); return; }
-  throw new Error(res.replace(/^error:\s*/, ""));
+  if (res !== null && res !== "ok") throw new Error(res.replace(/^error:\s*/, ""));
+  if (res === null) {
+    // no answer from the launcher: removed only if /cache says so (a command that is not ours stays as it is)
+    const planted = await triggerPlanted(dev, fw.flat!);
+    if (planted === null) throw new Error("could not confirm that the boot trigger is gone: /cache is not readable");
+    if (planted) throw new Error("the launcher did not remove the boot trigger");
+  }
+  log("boot trigger removed");
 }
 
 /** Start at power-on. Turning it on plants the /cache trigger and forgets the failed starts,
@@ -218,7 +254,7 @@ export async function setFlatBootStart(dev: Device, fw: FirmwareInfo, on: boolea
 
 /** Forget everything the launcher keeps (an uninstall). */
 export const clearFlatBootState = (dev: Device) =>
-  dev.sh(`rm -f ${[...["BOOT", "DISABLED", "attempts", "last_boot", TRIGGER_RESULT].map((n) => `${FLAT_STATE_DIR}/${n}`), BUILD_FILE, LAST_CRASH_FILE].map(shq).join(" ")}`);
+  shOk(dev, `rm -f ${[...["BOOT", "DISABLED", "attempts", "last_boot", TRIGGER_RESULT].map((n) => `${FLAT_STATE_DIR}/${n}`), BUILD_FILE, LAST_CRASH_FILE].map(shq).join(" ")}`);
 
 export interface FlatIndexInfo {
   version: string;

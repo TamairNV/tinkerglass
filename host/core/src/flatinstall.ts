@@ -10,7 +10,7 @@ import { shOk, shq, type Device } from "./device.ts";
 import { flatIndexFiles, makeFlatPlan, type FlatPlan } from "./flat.ts";
 import { makePlan, type Plan, type Selection } from "./plan.ts";
 import { validVendorMode, pushVendorFiles, removeVendorFiles, type ServiceRunner } from "./vendorpush.ts";
-import { BUILD_FILE, disarmFlatTrigger, flatSessionStatus, LAST_CRASH_FILE, stopFlatSession } from "./flatsession.ts";
+import { BUILD_FILE, disarmFlatTrigger, LAST_CRASH_FILE, stopFlatSession } from "./flatsession.ts";
 
 type Log = (s: string) => void;
 
@@ -91,6 +91,12 @@ async function writeFlat(
   for (const f of version.files) if (!inVendor(f)) all.add(f.dest.replace(/\/[^/]+$/, ""));
   all.add(cfg.data_current);
   await shOk(dev, `umask 022; mkdir -p ${[...all].map(shq).join(" ")}`);
+  // the contract's mode for the data tree (device.tree.data), also on directories an older install made
+  // (a warning, not a failure: what the UI's domain made may refuse this shell, and 0755 has worked)
+  if (dirs.length) {
+    const r = await dev.sh(`chmod ${device.tree.data.mode} ${dirs.map(shq).join(" ")}`);
+    if (r.code !== 0) log(`warning: data directories keep their mode: ${r.out.trim().slice(-200)}`);
+  }
   const todo = version.files.filter((f) => !same.has(f.dest)), total = todo.reduce((n, f) => n + f.data.length, 0);
   let done = 0;
   const wrote = (f: FlatFile) => progress(done += f.data.length, total);
@@ -116,10 +122,8 @@ export async function installFlat(
   const flat = await makeFlatPlan(plan, fw);
   const index = flat.files.find((f) => f.dest === indexPath(cfg));
   if (!index) throw new Error("the flat plan has no flat.index");
-  if ((await flatSessionStatus(dev)).running) {
-    log("stopping the running modded UI before replacing its files…");
-    await stopFlatSession(dev, { log });
-  }
+  // also a launcher without a UI: it may still be reaping programs that run from these files
+  await stopFlatSession(dev, { log, quiesce: true });
   const dirs: string[] = device.tree.data_dirs.map((k) => device.paths[k as keyof typeof device.paths]);
   for (const k of device.tree.mod_dirs) for (const d of flat.modDirs) dirs.push(`${device.paths[k as keyof typeof device.paths]}/${d}`);
   const version = { index: index.data, files: flat.files.filter((f) => f !== index) };
@@ -129,7 +133,7 @@ export async function installFlat(
 
 /** Return to the version read before a failed install. */
 export async function rollbackFlat(dev: Device, fw: FirmwareInfo, previous: FlatSnapshot, runService: ServiceRunner, log: Log = () => {}): Promise<void> {
-  if ((await flatSessionStatus(dev)).running) await stopFlatSession(dev, { log });
+  await stopFlatSession(dev, { log, quiesce: true });
   await writeFlat(dev, fw, previous, await unchangedVendorFiles(dev, previous.files), [], runService, log);
 }
 
@@ -166,10 +170,7 @@ export interface FlatUninstallResult {
  *  data stay. */
 export async function uninstallFlat(dev: Device, fw: FirmwareInfo, runService: ServiceRunner, opts: { log?: Log } = {}): Promise<FlatUninstallResult> {
   const log = opts.log ?? (() => {}), cfg = layout(fw);
-  if ((await flatSessionStatus(dev)).running) {
-    log("stopping the running modded UI before uninstalling…");
-    await stopFlatSession(dev, { log });
-  }
+  await stopFlatSession(dev, { log, quiesce: true });
   await disarmFlatTrigger(dev, fw, runService, log);
   await shOk(dev, `rm -f ${shq(indexPath(cfg))} && sync`);
   const removed = await strayVendorFiles(dev, cfg, new Set());

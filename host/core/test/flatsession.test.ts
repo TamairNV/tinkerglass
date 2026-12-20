@@ -4,7 +4,9 @@ import { test } from "node:test";
 import { device, firmwareInfo } from "../src/contract.ts";
 import type { Device, ShellResult } from "../src/device.ts";
 import { blackboxServiceFrame, frame } from "../src/duml.ts";
-import { bootTriggerPayload, flatSessionStatus, setFlatBootStart, setFlatKillSwitch, startFlatSession, stopFlatSession } from "../src/flatsession.ts";
+import { flatTiming, bootTriggerPayload, flatSessionStatus, setFlatBootStart, setFlatKillSwitch, startFlatSession, stopFlatSession } from "../src/flatsession.ts";
+
+flatTiming.healthMs = 0;   // the health check's interval: covered by its own test
 import { blackboxReplyPayload, makeBlackboxServiceRunner, makeUsbBlackboxLink, parseDumlFrames } from "../src/n3service.ts";
 import { backendOf } from "../src/backend.ts";
 
@@ -275,4 +277,34 @@ test("enterUsbMode/maybeEnterUsbMode keep ADB on flat firmware and reloadSession
   dev.files.set("/data/local/tmp/tg/DISABLED", "");
   await assert.rejects(backend.reload(dev, { log: () => {}, service }), /the kill switch is on/);
   assert.equal((await flatSessionStatus(dev)).running, true);
+});
+
+test("a start counts only once the same UI ran healthy through the health check", async () => {
+  const fw = firmwareInfo("01.00.0900", "zv300"), was = flatTiming.healthMs;
+  flatTiming.healthMs = 60;
+  try {
+    const healthy = fakeDevice(), began = Date.now();
+    assert.equal((await startFlatSession(healthy.dev, fw, healthy.runService, { pollMs: 1, timeoutMs: 1000 })).healthy, true);
+    assert.ok(Date.now() - began >= 60, "returned on the loader's first report");
+    // the UI reports healthy, then ends before the check
+    const dies = fakeDevice();
+    const run = async (cmd: string) => {
+      await dies.runService(cmd);
+      setTimeout(() => { dies.dev.pids.delete(42); dies.dev.files.delete("/data/local/tmp/tg/ui.pid"); dies.dev.files.delete("/data/local/tmp/tg/launch.lock"); }, 20);
+    };
+    await assert.rejects(startFlatSession(dies.dev, fw, run, { pollMs: 1, timeoutMs: 1000 }), /ended before its 0\.06 s health check/);
+  } finally { flatTiming.healthMs = was; }
+});
+
+test("disarm without the launcher's answer counts only when /cache shows the trigger gone", async () => {
+  const fw = firmwareInfo("01.00.0900", "zv300");
+  const { dev, runService } = fakeDevice();
+  await setFlatBootStart(dev, fw, true, runService);
+  const silent = async (cmd: string) => { if (!/tg_boot\.sh disarm/.test(cmd)) await runService(cmd); };
+  await assert.rejects(setFlatBootStart(dev, fw, false, silent), /did not remove the boot trigger/);
+  // gone without an answer (the launcher removed it, then failed): fine
+  dev.files.delete(`${device.paths.cache_dir}/${device.files.cache_tag}`);
+  dev.files.delete(`${device.paths.cache_dir}/${device.files.cache_block}`);
+  await setFlatBootStart(dev, fw, false, silent);
+  assert.equal(dev.files.has("/data/local/tmp/tg/BOOT"), false);
 });

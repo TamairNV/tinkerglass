@@ -6,7 +6,9 @@ import { readBundle, sha256Hex, writeBundle, type BundleMeta, type FileEntry } f
 import { device, firmwareInfo } from "../src/contract.ts";
 import type { Device, ShellResult } from "../src/device.ts";
 import { backendOf } from "../src/backend.ts";
-import { bootTriggerPayload } from "../src/flatsession.ts";
+import { flatTiming, bootTriggerPayload } from "../src/flatsession.ts";
+
+flatTiming.healthMs = 0;   // the health check's interval: covered by its own test
 import { validateManifest, type Manifest } from "../src/mod/manifest.ts";
 
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -77,6 +79,7 @@ function fakeDevice(opts: { starts?: (version: string) => boolean } = {}) {
         const t = text(m[1]);
         return ok(t ?? (cmd.endsWith("2>&1") ? "cat: No such file or directory\n" : ""), t === null ? 1 : 0);
       }
+      if ((m = /^stat -c %a '([^']+)'$/.exec(cmd))) return files.has(m[1]) ? ok(`${files.get(m[1])!.mode.replace(/^0/, "")}\n`) : ok("", 1);
       if ((m = /^stat -c '%a %n' (.*) 2>\/dev\/null$/.exec(cmd)))
         return ok(quoted(m[1]).filter((f) => files.has(f)).map((f) => `${files.get(f)!.mode.replace(/^0/, "")} ${f}`).join("\n"));
       if (/^rm -rf '/.test(cmd) && files.has(SOCKET) && SOCKET.startsWith(`${quoted(cmd)[0]}/`)) return ok("Permission denied", 1);
@@ -131,11 +134,11 @@ function fakeDevice(opts: { starts?: (version: string) => boolean } = {}) {
       put("/data/tinkerglass/run/health", "pid=42 loaded=3 expected=3 frames=9 t=2\n");
       return;
     }
-    const m = /^cp '([^']+)' '([^']+)' && sync && mv '([^']+)' '([^']+)' && chmod (\d+) '([^']+)' && sync && rm -f '([^']+)'$/.exec(cmd);
+    const m = /^cp '([^']+)' '([^']+)' && chmod (\d+) '([^']+)' && sync && mv '([^']+)' '([^']+)' && sync && rm -f '([^']+)'$/.exec(cmd);
     if (!m) throw new Error(`unexpected service command: ${cmd}`);
     const src = files.get(m[1]);
     if (!src) throw new Error(`service cannot read stage ${m[1]}`);
-    change(() => files.set(m[4], { data: src.data, mode: m[5] }));
+    change(() => files.set(m[6], { data: src.data, mode: m[3] }));
   };
   const channel = { opened: 0, closed: 0 };
   const service = async () => { channel.opened++; return { run: svc, close: async () => { channel.closed++; } }; };

@@ -6,14 +6,14 @@ import { device, devPath, type FirmwareInfo, type FlatInstallConfig } from "./co
 import { shq, shOk, type Device } from "./device.ts";
 import { flatBinName } from "./flat.ts";
 import { installFlat, readFlatSnapshot, rollbackFlat, sweepFlat, uninstallFlat } from "./flatinstall.ts";
-import { FLAT_STATE_DIR, clearFlatBootState, flatTgdStatus, refuseKilled, setFlatBootStart, setFlatKillSwitch, startFlatSession, stopFlatSession } from "./flatsession.ts";
+import { FLAT_START_MS, FLAT_STATE_DIR, clearFlatBootState, flatTgdStatus, refuseKilled, setFlatBootStart, setFlatKillSwitch, startFlatSession, stopFlatSession } from "./flatsession.ts";
 import { readInstalledModsFrom } from "./mod/installed.ts";
 import { makePlan } from "./plan.ts";
 import { requireInstallable } from "./selinux.ts";
 import { suspect, tgd, type TgdResult } from "./tgd.ts";
 import type { ServiceRunner } from "./vendorpush.ts";
 
-const SESSION_TIMEOUT_MS = 20000;
+const SESSION_TIMEOUT_MS = FLAT_START_MS;
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 function layout(dev: Device): { fw: FirmwareInfo; cfg: FlatInstallConfig } {

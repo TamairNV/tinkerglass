@@ -79,7 +79,8 @@ function checkMode(mode: string): void {
 export function serviceInstallCommand(stage: string, dest: string, mode: string, existing = false, tmp = VENDOR_TMP): string {
   if (existing) vendorExistingPath(dest); else flatVendorPath(dest);
   checkMode(mode);
-  return `cp ${shq(stage)} ${shq(tmp)} && sync && mv ${shq(tmp)} ${shq(dest)} && chmod ${mode} ${shq(dest)} && sync && rm -f ${shq(stage)}`;
+  // the mode before the move: the file is never in place with the staged 0644
+  return `cp ${shq(stage)} ${shq(tmp)} && chmod ${mode} ${shq(tmp)} && sync && mv ${shq(tmp)} ${shq(dest)} && sync && rm -f ${shq(stage)}`;
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
@@ -173,6 +174,9 @@ export async function pushVendorFiles(
       const got = await dev.pull(f.dest);
       if (!sameBytes(got, f.data))
         throw new Error(`verification failed for ${f.dest}: device has ${got.length} B, host ${f.data.length} B`);
+      // the service runner takes a failed chmod's status as done: the mode is read back too
+      const has = (await dev.sh(`stat -c %a ${shq(f.dest)}`)).out.trim().padStart(4, "0");
+      if (has !== mode) throw new Error(`verification failed for ${f.dest}: mode ${has}, wanted ${mode}`);
       opts.pushed?.(i);
     }
   } catch (e) {

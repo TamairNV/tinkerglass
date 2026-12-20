@@ -261,6 +261,9 @@ register("web", {
     if (zips.length && platforms.length) throw new Error("--platform builds the bundles, --bundle names built ones: use one of them");
     if (!platforms.length) platforms.push(targetPlatform());
     for (const id of platforms) if (!KNOWN_PLATFORMS.includes(id)) throw new Error(`unknown platform ${id}; known: ${KNOWN_PLATFORMS.join(", ")}`);
+    // the live server rebuilds and serves one bundle: other goggles would get a plan for the wrong model
+    if (localMods.length && !staticBuild && !zips.length && platforms.length > 1)
+      throw new Error(`local mods are served for one goggles model at a time; give one --platform (asked for ${platforms.join(", ")})`);
     if (!zips.length) {
       if (ndk) {
         out("building the mods…");

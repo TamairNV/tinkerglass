@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -363,4 +363,41 @@ test("repo optional mods report the expected N3 findings", () => {
 
   const pc = checkModDir(join(REPO, "mods/pcdisplay"));
   assert.ok(byRule(pc, "n3.usb-mode").some((i) => i.file === "mod.json"));
+});
+
+test("a /vendor write spread over lines is caught on the path's line; a read over lines is not", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-compat-lines-"));
+  try {
+    writeFileSync(join(dir, "mod.json"), JSON.stringify(baseManifest()));
+    writeFileSync(join(dir, "main.c"), [
+      "#include <fcntl.h>",
+      "int f(void) {",
+      "  int fd = open(\"/vendor/tg_demo\",",
+      "               O_WRONLY | O_CREAT, 0644);",
+      "  int rd = open(\"/vendor/tg_other\",",
+      "               O_RDONLY);",
+      "  return fd + rd;",
+      "}",
+    ].join("\n"));
+    const hits = byRule(checkModDir(dir, { target: "n3" }), "n3.vendor-write");
+    assert.deepEqual(hits.map((i) => i.line), [3]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a source that cannot be read fails the check instead of being skipped", { skip: process.getuid?.() === 0 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "tg-compat-unreadable-"));
+  try {
+    writeFileSync(join(dir, "mod.json"), JSON.stringify(baseManifest()));
+    writeFileSync(join(dir, "main.c"), "int f(void) { return 0; }\n");
+    mkdirSync(join(dir, "src"));
+    writeFileSync(join(dir, "src/hidden.c"), "int g(void) { return 0; }\n");
+    chmodSync(join(dir, "main.c"), 0o000);
+    chmodSync(join(dir, "src"), 0o000);
+    const r = checkModDir(dir, { target: "n3" });
+    assert.equal(r.ok, false);
+    assert.deepEqual(byRule(r, "source.unreadable").map((i) => i.file).sort(), ["main.c", "src"]);
+  } finally {
+    chmodSync(join(dir, "src"), 0o755);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

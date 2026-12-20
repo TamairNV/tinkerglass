@@ -167,6 +167,12 @@ export interface CompatManifestOptions extends CompatCheckOptions {
 const issue = (rule: string, severity: CompatSeverity, message: string, extra: Omit<CompatIssue, "rule" | "severity" | "message"> = {}): CompatIssue =>
   ({ rule, severity, message, ...extra });
 
+/** A symbol's value read from the library's data, undefined when that data lies outside the file:
+ *  a damaged library gets a report, not an exception. */
+function readSymbol<T>(read: () => T | undefined): T | undefined {
+  try { return read(); } catch { return undefined; }
+}
+
 // ---- source helpers -------------------------------------------------------
 
 /** Replace C/C++ comments with spaces, keeping newlines so line numbers stay exact. Strings
@@ -201,14 +207,24 @@ export function stripComments(text: string): string {
   return out.join("");
 }
 
-interface SourceHit { source: CompatSource; line: number; text: string; }
+interface SourceHit { source: CompatSource; line: number; text: string; /** the whole statement around the line */ statement: string; }
+
+const STATEMENT_LINES = 12;
+/** The statement that line `i` is part of: back to the end of the one before, on to its `;`. A call
+ *  spread over lines (`open("/vendor/x",\n O_WRONLY)`) is judged as a whole. */
+function statementAt(lines: string[], i: number): string {
+  let from = i, to = i;
+  while (from > 0 && i - from < STATEMENT_LINES && !/[;{}]\s*$/.test(lines[from - 1])) from--;
+  while (to < lines.length - 1 && to - i < STATEMENT_LINES && !/[;{}]/.test(lines[to])) to++;
+  return lines.slice(from, to + 1).join("\n");
+}
 
 function scanSources(ctx: CompatContext, pattern: RegExp): SourceHit[] {
   const hits: SourceHit[] = [];
   for (const source of ctx.sources) {
     const lines = stripComments(source.text).split("\n");
     for (let i = 0; i < lines.length; i++)
-      if (pattern.test(lines[i])) hits.push({ source, line: i + 1, text: lines[i] });
+      if (pattern.test(lines[i])) hits.push({ source, line: i + 1, text: lines[i], statement: statementAt(lines, i) });
   }
   return hits;
 }
@@ -406,8 +422,8 @@ const RULES: CompatRule[] = [
     check(ctx) {
       const out: CompatIssue[] = [];
       for (const hit of scanSources(ctx, PROTECTED_PATH)) {
-        const mutates = MUTATE_CALL.test(hit.text);
-        const writes = OPEN_CALL.test(hit.text) && WRITE_FLAG.test(hit.text);
+        const mutates = MUTATE_CALL.test(hit.statement);
+        const writes = OPEN_CALL.test(hit.statement) && WRITE_FLAG.test(hit.statement);
         if (!mutates && !writes) continue;
         out.push(issue("n3.vendor-write", "error", "direct write or directory/mount/relabel operation on /vendor or /system", {
           file: hit.source.path, line: hit.line,
@@ -607,7 +623,7 @@ const RULES: CompatRule[] = [
       if (!a) return [];
       const info = artifactElf(a.data);
       if (info instanceof Error || !info.exports.has("tg_mod_id")) return [];
-      const id = info.symbolString("tg_mod_id");
+      const id = readSymbol(() => info.symbolString("tg_mod_id"));
       if (id === undefined)
         return [issue("artifact.preload-id", "error", "could not read tg_mod_id from the preload library", { file: a.path })];
       if (id === ctx.manifest.id) return [];
@@ -629,7 +645,8 @@ const RULES: CompatRule[] = [
       const info = artifactElf(a.data);
       if (info instanceof Error) return [];
       if (!["tg_mod_sdk_major", "tg_mod_sdk_minor", "tg_mod_sdk_patch"].every((n) => info.exports.has(n))) return [];
-      const ma = info.symbolInt32("tg_mod_sdk_major"), mi = info.symbolInt32("tg_mod_sdk_minor"), pa = info.symbolInt32("tg_mod_sdk_patch");
+      const ma = readSymbol(() => info.symbolInt32("tg_mod_sdk_major")), mi = readSymbol(() => info.symbolInt32("tg_mod_sdk_minor")),
+        pa = readSymbol(() => info.symbolInt32("tg_mod_sdk_patch"));
       if (ma === undefined || mi === undefined || pa === undefined)
         return [issue("artifact.preload-sdk", "error", "could not read the embedded SDK version from the preload library", { file: a.path })];
       const modSdk = `${ma}.${mi}.${pa}`;
@@ -705,11 +722,12 @@ export function discoverModDirs(root: string): string[] {
 const SOURCE_EXT = /\.(?:c|h|cc|cpp|cxx|hpp|hxx|m|mm|s|S)$/;
 const SKIP_DIRS = new Set([".git", "node_modules", "test", "tests", "out", "dist", "build", "target"]);
 
-function collectSources(dir: string): CompatSource[] {
-  const out: CompatSource[] = [];
+/** The checkout's sources, and those that could not be read: a check without them is not a pass. */
+function collectSources(dir: string): { sources: CompatSource[]; unreadable: string[] } {
+  const out: CompatSource[] = [], unreadable: string[] = [];
   const walk = (abs: string, rel: string) => {
     let entries;
-    try { entries = readdirSync(abs, { withFileTypes: true }); } catch { return; }
+    try { entries = readdirSync(abs, { withFileTypes: true }); } catch { unreadable.push(rel || "."); return; }
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const e of entries) {
       if (e.isDirectory()) {
@@ -719,12 +737,12 @@ function collectSources(dir: string): CompatSource[] {
         if (/(^|\/)gen\/tg_[a-z0-9_]+_contract\.h$/.test(path)) continue;   // generated for a build target, not the mod's code
         try {
           out.push({ path, text: readFileSync(join(abs, e.name), "utf8") });
-        } catch { /* unreadable file: skip it */ }
+        } catch { unreadable.push(path); }
       }
     }
   };
   walk(dir, "");
-  return out;
+  return { sources: out, unreadable };
 }
 
 function invalidReport(rule: string, message: string, profile: CompatProfile, source: "checkout" | "release"): CompatReport {
@@ -748,7 +766,11 @@ export function checkModDir(dir: string, opts: CompatCheckOptions = {}): CompatR
     const msg = e instanceof Error ? e.message : String(e);
     return invalidReport("manifest.invalid", msg, profile, "checkout");
   }
-  return checkManifest(manifest, { ...opts, sourceKind: "checkout", sources: collectSources(dir), dir });
+  const { sources, unreadable } = collectSources(dir);
+  const report = checkManifest(manifest, { ...opts, sourceKind: "checkout", sources, dir });
+  if (!unreadable.length) return report;
+  return makeReport(report.mod, report.profile, report.source, [...unreadable.map((path) =>
+    issue("source.unreadable", "error", `could not read ${path === "." ? "the mod's directory" : path}: its code was not checked`, { file: path })), ...report.issues]);
 }
 
 /** Check a standalone built mod release archive (tinkerglass-mod.zip): manifest + ELF artifacts. */

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import type { Bundle, BundleMod } from "../src/bundle.ts";
 import { detectPlatform, device, firmwareFromBuild, firmwareFromIncremental, firmwareInfo } from "../src/contract.ts";
 import type { Device, ShellResult } from "../src/device.ts";
@@ -8,6 +8,11 @@ import { backendOf } from "../src/backend.ts";
 import { supportsPlatform, validateManifest } from "../src/mod/manifest.ts";
 import { defaultSelection, resolveSelection } from "../src/plan.ts";
 import { connected, detectDevicePlatform, devmemScript, requirePermissive, stayedEnforcing } from "../src/selinux.ts";
+
+// the default-platform cases expect the Goggles 3: a TG_PLATFORM from the shell would pick other goggles
+const envPlatform = process.env.TG_PLATFORM;
+delete process.env.TG_PLATFORM;
+after(() => { if (envPlatform !== undefined) process.env.TG_PLATFORM = envPlatform; });
 
 function mockDevice(props: Record<string, string>, opts: { enforcing?: boolean; switchable?: boolean } = {}): Device & { commands: string[]; mode: "Enforcing" | "Permissive" } {
   const dev: Device & { commands: string[]; mode: "Enforcing" | "Permissive" } = {
